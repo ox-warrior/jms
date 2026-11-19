@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"golang.org/x/crypto/ssh"
+
+	"github.com/leiyupeng/jumpserver-cli/internal/sshclient"
 )
 
 // marker delimits the kubeconfig payload inside the shell's raw PTY output
@@ -101,16 +103,6 @@ const bannerWait = 30 * time.Second
 // to the real cluster) is over by the time the banner prints.
 const readWait = 15 * time.Second
 
-// keepaliveInterval is how often Open's background session pings the SSH
-// connection to keep it alive. golang.org/x/crypto/ssh sends no keepalives
-// of its own, and a k9s run can sit idle (from the SSH connection's point of
-// view -- k9s itself talks to :5002 over a separate HTTPS connection) for
-// long enough that a NAT gateway or firewall along the path drops it for
-// inactivity. There is no separate expiry on Koko's side beyond this
-// connection staying up (see Session's doc comment), so losing it silently
-// would end the k9s session's access without any explicit signal.
-const keepaliveInterval = 30 * time.Second
-
 // Session holds a Koko SSH session open in the background for the lifetime
 // of a local k9s run. Closing it ends the Koko-side proxy: the reverse-proxy
 // token, the per-session kubectl proxy subprocess, and the Unix socket are
@@ -177,72 +169,13 @@ func Open(ctx context.Context, client *ssh.Client) (sess *Session, kubeconfigYAM
 	}()
 
 	stop := make(chan struct{})
-	go keepAlive(sshPing(client), keepaliveInterval, stop, done)
+	// golang.org/x/crypto/ssh sends no keepalives, and the io.Copy above sits on
+	// a channel with no deadline: when the connection dies it can block
+	// forever and Done() never fires. Observed in practice -- a dead Koko
+	// session left k9s running against a dead proxy for over two hours.
+	go sshclient.KeepAlive(sshclient.Ping(client), sshclient.KeepaliveInterval, stop, done)
 
 	return &Session{session: session, done: done, stop: stop}, cfg, nil
-}
-
-// sshPing is keepAlive's ping for a real connection: a global request the
-// server is free to reject -- what matters is only whether the round trip
-// completes at all, not what it answers.
-func sshPing(client *ssh.Client) func() error {
-	return func() error {
-		_, _, err := client.SendRequest("keepalive@jumpserver-cli", true, nil)
-		return err
-	}
-}
-
-// keepAlive pings the connection every interval until stop is closed, and
-// reports on done the moment a ping does not come back -- the connection is
-// gone, so the Koko-side proxy k9s is talking to is gone with it (Session's
-// doc comment).
-//
-// Reporting is the whole point, and it is not redundant with the io.Copy in
-// Open: that read sits on an SSH channel with no deadline anywhere in
-// golang.org/x/crypto/ssh, so when the connection dies it can block forever
-// and Done() never fires. Observed in practice -- a dead Koko session left
-// k9s running against a dead proxy for over two hours, with jms suspended
-// behind it and no way back to the TUI. This ping is the only bounded signal
-// available.
-//
-// ping runs on its own goroutine so a connection that is dead but not yet
-// reset (a NAT or firewall dropping the flow without an RST) cannot wedge the
-// loop: the send would block there until the kernel gives up, which is exactly
-// the case this is meant to catch. That goroutine may outlive this one, but
-// only until the connection finally errors out, and only for a session already
-// being torn down.
-func keepAlive(ping func() error, interval time.Duration, stop <-chan struct{}, done chan<- error) {
-	ticker := time.NewTicker(interval)
-	defer ticker.Stop()
-	lost := func(err error) {
-		// done is buffered for one value and Open's io.Copy goroutine may have
-		// beaten us to it; either way the caller learns the session is over.
-		select {
-		case done <- err:
-		default:
-		}
-	}
-	for {
-		select {
-		case <-stop:
-			return
-		case <-ticker.C:
-			reply := make(chan error, 1)
-			go func() { reply <- ping() }()
-			select {
-			case <-stop:
-				return
-			case err := <-reply:
-				if err != nil {
-					lost(fmt.Errorf("koko session keepalive failed: %w", err))
-					return
-				}
-			case <-time.After(interval):
-				lost(errors.New("koko session stopped answering keepalives"))
-				return
-			}
-		}
-	}
 }
 
 // Close ends the Koko session, which is what actually tears down the
