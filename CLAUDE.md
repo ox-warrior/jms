@@ -24,9 +24,13 @@ make release-dry  VERSION=0.2.0   # 同上但只编到 dist/，不碰网络
 ```
 
 **别再手写 `go build`。** `internal/version.Version` 是 ldflags 注入的，源码里
-躺的是 `dev`，而 `/v1/whoami` 报的就是这个值、客户端拿它跟自己比——手编一个
-`dev` 的 jmsd 会让每个人的界面顶上都挂一条「版本不一致」，还指向错的方向。
-三个 release 目标在缺 `VERSION` 时直接失败，就是为了堵这个。
+躺的是 `dev`：`dev` 的 jms 永远收不到自动更新，`dev` 的 jmsd 会让客户端的
+兼容检查失效（`/v1/whoami` 报的就是这个值）。三个 release 目标在缺 `VERSION`
+时直接失败，就是为了堵这个。
+
+**jms 单独发版是常态，不用陪着重编 jmsd。** 界面只在 jmsd 低于
+`internal/version.MinJmsd` 时提示「jmsd 需升级」。jms 开始依赖 jmsd 新接口/新字段
+的那次改动，要在同一个提交里把 `MinJmsd` 调到对应的 jmsd 版本。
 
 **发版顺序是 jmsd 先、jms 后。** 云元数据、`cloud_key` 和 `OWNER`/
 `INSTANCE TYPE`/`MODULE` 三列全靠 jmsd 下发；反过来的话先更新的用户会拿新 jms
