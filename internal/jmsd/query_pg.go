@@ -19,12 +19,15 @@ import (
 // sslmode: the asset's pg_ssl_mode when it asks for SSL, as Koko passes it.
 // Otherwise SSL is tried first and plain only if the server has none -- RDS
 // on recent versions refuses plain connections, and lib/pq has no "prefer".
-func runPostgres(ctx context.Context, token *model.ConnectToken, dial dialFunc, query string) (QueryResult, error) {
+func runPostgres(ctx context.Context, token *model.ConnectToken, dial dialFunc, query, database string) (QueryResult, error) {
 	port := token.Asset.ProtocolPort("postgresql")
 	if port == 0 {
 		port = 5432
 	}
-	dbName := token.Asset.SpecInfo.DBName
+	dbName := database
+	if dbName == "" {
+		dbName = token.Asset.SpecInfo.DBName
+	}
 	if dbName == "" {
 		dbName = "postgres"
 	}

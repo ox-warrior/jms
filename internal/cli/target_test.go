@@ -61,6 +61,9 @@ func TestRemoteCommandNeedsANamedAsset(t *testing.T) {
 		{name: "named asset", flags: rootFlags{command: "ec2 ng0", remoteCommand: "uptime"}},
 		{name: "no -c", flags: rootFlags{remoteCommand: "uptime"}, wantErr: true},
 		{name: "kind only", flags: rootFlags{command: "ec2", remoteCommand: "uptime"}, wantErr: true},
+		{name: "database with query", flags: rootFlags{command: "rds pg0", remoteCommand: "select 1", database: "app"}},
+		{name: "database without query", flags: rootFlags{command: "rds pg0", database: "app"}, wantErr: true},
+		{name: "database without -c", flags: rootFlags{database: "app"}, wantErr: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			_, err := parseCommandFlags(tc.flags)

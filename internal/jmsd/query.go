@@ -41,6 +41,7 @@ type queryRequest struct {
 	Account  string `json:"account"`
 	Protocol string `json:"protocol"`
 	SQL      string `json:"sql"`
+	Database string `json:"database,omitempty"`
 }
 
 // QueryResult is what /v1/query returns. A nil cell is SQL NULL.
@@ -65,13 +66,19 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 		fail(w, r, "", http.StatusBadRequest, "asset, account, sql are required")
 		return
 	}
-	user := s.authorize(w, r, req.signedFields, req.Asset, req.Account, req.Protocol, req.SQL)
+	extra := []string{req.Asset, req.Account, req.Protocol, req.SQL}
+	if req.Database != "" {
+		// Appended only when set so older jms binaries (without --database)
+		// keep signing the exact 4-field payload.
+		extra = append(extra, req.Database)
+	}
+	user := s.authorize(w, r, req.signedFields, extra...)
 	if user == nil {
 		return
 	}
 	started := time.Now()
 	ev := auditEvent{Timestamp: started, Action: auditQuery, Status: "ok", User: user.Username, OnBehalfOf: user.OnBehalfOf,
-		Remote: remoteIP(r.RemoteAddr), Asset: req.Asset, Account: req.Account, Protocol: req.Protocol, SQL: req.SQL}
+		Remote: remoteIP(r.RemoteAddr), Asset: req.Asset, Account: req.Account, Protocol: req.Protocol, Database: req.Database, SQL: req.SQL}
 	refuse := func(status int, msg string) {
 		ev.Status, ev.Reason, ev.Ms = "denied", msg, time.Since(started).Milliseconds()
 		if status >= 500 {
@@ -82,7 +89,7 @@ func (s *Server) handleQuery(w http.ResponseWriter, r *http.Request) {
 	}
 	// Checked before anything is minted or dialled: a refused statement
 	// costs no ticket and never reaches the database.
-	run, err := prepareQuery(req.Protocol, req.SQL)
+	run, err := prepareQuery(req.Protocol, req.SQL, req.Database)
 	if err != nil {
 		refuse(http.StatusBadRequest, err.Error())
 		return
@@ -165,10 +172,15 @@ func (d dialFunc) DialContext(ctx context.Context, network, addr string) (net.Co
 // queryRun runs one checked query against the database token describes.
 type queryRun func(ctx context.Context, token *model.ConnectToken, dial dialFunc) (QueryResult, error)
 
+var validDatabaseName = regexp.MustCompile(`^[A-Za-z0-9._$-]{1,128}$`)
+
 // prepareQuery checks text is a read for protocol and returns what runs it.
 // The protocols here are exactly QueryProtocols (kind.go), which jms uses to
 // decide what "-- command" means for an asset.
-func prepareQuery(protocol, text string) (queryRun, error) {
+func prepareQuery(protocol, text, database string) (queryRun, error) {
+	if database != "" && !validDatabaseName.MatchString(database) {
+		return nil, fmt.Errorf("invalid database name %q", database)
+	}
 	switch protocol {
 	case "mysql", "postgresql":
 		// PostgreSQL enforces READ ONLY for DDL too; MySQL does not (DDL
@@ -178,19 +190,24 @@ func prepareQuery(protocol, text string) (queryRun, error) {
 		}
 		if protocol == "postgresql" {
 			return func(ctx context.Context, t *model.ConnectToken, d dialFunc) (QueryResult, error) {
-				return runPostgres(ctx, t, d, text)
+				return runPostgres(ctx, t, d, text, database)
 			}, nil
 		}
 		return func(ctx context.Context, t *model.ConnectToken, d dialFunc) (QueryResult, error) {
-			return runMySQL(ctx, t, d, text)
+			return runMySQL(ctx, t, d, text, database)
 		}, nil
 	case "redis":
+		if database != "" {
+			if n, err := strconv.Atoi(database); err != nil || n < 0 {
+				return nil, fmt.Errorf("redis database must be a non-negative integer, not %q", database)
+			}
+		}
 		args, err := readOnlyRedisCommand(text)
 		if err != nil {
 			return nil, err
 		}
 		return func(ctx context.Context, t *model.ConnectToken, d dialFunc) (QueryResult, error) {
-			return runRedis(ctx, t, d, args)
+			return runRedis(ctx, t, d, args, database)
 		}, nil
 	case "mongodb":
 		q, err := readOnlyMongoCommand(text)
@@ -198,7 +215,7 @@ func prepareQuery(protocol, text string) (queryRun, error) {
 			return nil, err
 		}
 		return func(ctx context.Context, t *model.ConnectToken, d dialFunc) (QueryResult, error) {
-			return runMongo(ctx, t, d, q)
+			return runMongo(ctx, t, d, q, database)
 		}, nil
 	}
 	return nil, fmt.Errorf("queries are supported over %s, not %q", strings.Join(QueryProtocols, ", "), protocol)
@@ -222,7 +239,7 @@ func (r *QueryResult) add(row []*string) bool {
 }
 
 // runMySQL connects as token's account, the way Koko would, and runs query.
-func runMySQL(ctx context.Context, token *model.ConnectToken, dial dialFunc, query string) (QueryResult, error) {
+func runMySQL(ctx context.Context, token *model.ConnectToken, dial dialFunc, query, database string) (QueryResult, error) {
 	port := token.Asset.ProtocolPort("mysql")
 	if port == 0 {
 		port = 3306
@@ -231,6 +248,9 @@ func runMySQL(ctx context.Context, token *model.ConnectToken, dial dialFunc, que
 	cfg.User, cfg.Passwd = token.Account.Username, token.Account.Secret
 	cfg.Net, cfg.Addr = "tcp", net.JoinHostPort(token.Asset.Address, strconv.Itoa(port))
 	cfg.DBName = token.Asset.SpecInfo.DBName
+	if database != "" {
+		cfg.DBName = database
+	}
 	cfg.Timeout, cfg.ReadTimeout = 10*time.Second, queryTimeout+5*time.Second
 	if dial != nil {
 		cfg.DialFunc = dial

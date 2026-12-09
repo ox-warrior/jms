@@ -226,14 +226,19 @@ func (c *Client) Connect(ctx context.Context, assetID, account, protocol, comman
 // database-side failure comes back as QueryResult.Error, not as err.
 //
 // Its own HTTP timeout: jmsd lets a query run 30s, past the 15s every other
-// call is held to.
-func (c *Client) Query(ctx context.Context, assetID, account, protocol, sql string) (jmsd.QueryResult, error) {
+// call is held to. database is optional ("" uses the asset's default) and is
+// only signed/sent when non-empty, matching Connect's optional command field.
+func (c *Client) Query(ctx context.Context, assetID, account, protocol, sql, database string) (jmsd.QueryResult, error) {
 	slow := *c
 	slow.httpClient = &http.Client{Timeout: 45 * time.Second}
+	extra := []string{assetID, account, protocol, sql}
+	fields := map[string]any{"asset": assetID, "account": account, "protocol": protocol, "sql": sql}
+	if database != "" {
+		extra = append(extra, database)
+		fields["database"] = database
+	}
 	var out jmsd.QueryResult
-	err := slow.postSigned(ctx, "/v1/query", []string{assetID, account, protocol, sql}, map[string]any{
-		"asset": assetID, "account": account, "protocol": protocol, "sql": sql,
-	}, &out)
+	err := slow.postSigned(ctx, "/v1/query", extra, fields, &out)
 	return out, err
 }
 

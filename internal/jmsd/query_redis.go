@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"net"
 	"strconv"
 	"strings"
@@ -14,26 +15,57 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
+const redisCap = queryMaxRows + 1
+
 // redisReadCommands are the commands a query may run: reads that touch a
 // bounded amount of data. KEYS is the notable absence -- it walks the whole
 // keyspace on the server's single thread and stalls a production instance;
 // SCAN is the answer. CONFIG GET is out too: it hands back requirepass.
 var redisReadCommands = map[string]bool{
 	"get": true, "mget": true, "strlen": true, "getrange": true, "exists": true, "type": true, "ttl": true, "pttl": true,
+	"bitcount": true, "pfcount": true, "role": true,
 	"hget": true, "hmget": true, "hgetall": true, "hkeys": true, "hvals": true, "hlen": true, "hexists": true, "hstrlen": true,
 	"lrange": true, "llen": true, "lindex": true,
 	"smembers": true, "scard": true, "sismember": true, "smismember": true, "srandmember": true,
 	"zrange": true, "zrangebyscore": true, "zrevrange": true, "zrevrangebyscore": true, "zcard": true,
 	"zscore": true, "zrank": true, "zrevrank": true, "zcount": true,
-	"xrange": true, "xrevrange": true, "xlen": true,
+	"xrange": true, "xrevrange": true, "xlen": true, "xpending": true,
 	"scan": true, "hscan": true, "sscan": true, "zscan": true,
 	"info": true, "dbsize": true, "ping": true,
 	// Two-word commands: only these subcommands.
-	"memory usage": true, "slowlog get": true, "slowlog len": true, "object encoding": true,
+	"memory usage": true, "memory stats": true, "memory doctor": true,
+	"slowlog get": true, "slowlog len": true,
+	"object encoding": true, "object idletime": true, "object freq": true,
+	"cluster info": true, "cluster nodes": true, "cluster slots": true, "cluster shards": true,
+	"xinfo stream": true, "xinfo groups": true, "xinfo consumers": true,
+	"client list": true,
 }
 
-// readOnlyRedisCommand splits a redis-cli style line into arguments and
-// refuses anything not in redisReadCommands.
+var (
+	redisTwoWordPrefixes = map[string]bool{
+		"memory": true, "slowlog": true, "object": true,
+		"cluster": true, "xinfo": true, "client": true,
+	}
+	redisLineReplies = map[string]bool{
+		"info": true, "cluster info": true, "cluster nodes": true,
+		"client list": true, "memory doctor": true,
+	}
+)
+
+func redisCommandKey(words []string) string {
+	if len(words) == 0 {
+		return ""
+	}
+	name := strings.ToLower(words[0])
+	if redisTwoWordPrefixes[name] && len(words) > 1 {
+		name += " " + strings.ToLower(words[1])
+	}
+	return name
+}
+
+// readOnlyRedisCommand splits a redis-cli style line into arguments, refuses
+// anything not in redisReadCommands, and caps range commands so a single
+// unbounded read cannot exhaust jmsd memory.
 func readOnlyRedisCommand(line string) ([]any, error) {
 	words, err := splitRedisLine(line)
 	if err != nil {
@@ -42,19 +74,92 @@ func readOnlyRedisCommand(line string) ([]any, error) {
 	if len(words) == 0 {
 		return nil, errors.New("empty command")
 	}
-	name := strings.ToLower(words[0])
-	// MEMORY, SLOWLOG and OBJECT are allowed per subcommand only.
-	if (name == "memory" || name == "slowlog" || name == "object") && len(words) > 1 {
-		name += " " + strings.ToLower(words[1])
-	}
+	name := redisCommandKey(words)
 	if !redisReadCommands[name] {
 		return nil, fmt.Errorf("redis command %q is not allowed; only reads such as GET, HGETALL, SCAN, TTL, INFO are (KEYS is not: use SCAN)", name)
 	}
+	words = clampRedisArgs(name, words)
 	args := make([]any, len(words))
 	for i, w := range words {
 		args[i] = w
 	}
 	return args, nil
+}
+
+func clampRedisArgs(name string, words []string) []string {
+	isScoreOrLexZRange := false
+	if name == "zrange" {
+		for _, w := range words[min(4, len(words)):] {
+			if strings.EqualFold(w, "BYSCORE") || strings.EqualFold(w, "BYLEX") {
+				isScoreOrLexZRange = true
+				break
+			}
+		}
+	}
+	switch {
+	case name == "lrange" || name == "zrevrange" || (name == "zrange" && !isScoreOrLexZRange):
+		if len(words) >= 4 {
+			start, err1 := strconv.ParseInt(words[2], 10, 64)
+			stop, err2 := strconv.ParseInt(words[3], 10, 64)
+			if err1 == nil && err2 == nil {
+				if (start >= 0 && (stop < 0 || stop-start >= redisCap)) || (start < 0 && stop < 0 && stop-start >= redisCap) {
+					if start <= math.MaxInt64-(redisCap-1) {
+						words[3] = strconv.FormatInt(start+redisCap-1, 10)
+					}
+				}
+			}
+		}
+	case name == "zrangebyscore" || name == "zrevrangebyscore" || isScoreOrLexZRange:
+		if len(words) >= 4 {
+			clamped := false
+			for i := 4; i+2 < len(words); i++ {
+				if strings.EqualFold(words[i], "LIMIT") {
+					if c, err := strconv.ParseInt(words[i+2], 10, 64); err == nil && (c < 0 || c > redisCap) {
+						words[i+2] = strconv.Itoa(redisCap)
+					}
+					clamped = true
+					break
+				}
+			}
+			if !clamped {
+				words = append(words, "LIMIT", "0", strconv.Itoa(redisCap))
+			}
+		}
+	case name == "xrange" || name == "xrevrange":
+		if len(words) >= 4 {
+			clamped := false
+			for i := 4; i+1 < len(words); i++ {
+				if strings.EqualFold(words[i], "COUNT") {
+					if n, err := strconv.ParseInt(words[i+1], 10, 64); err == nil && (n <= 0 || n > redisCap) {
+						words[i+1] = strconv.Itoa(redisCap)
+					}
+					clamped = true
+					break
+				}
+			}
+			if !clamped {
+				words = append(words, "COUNT", strconv.Itoa(redisCap))
+			}
+		}
+	case name == "scan" || name == "hscan" || name == "sscan" || name == "zscan":
+		startOpt := 3
+		if name == "scan" {
+			startOpt = 2
+		}
+		for i := startOpt; i < len(words); i++ {
+			if strings.EqualFold(words[i], "MATCH") || strings.EqualFold(words[i], "TYPE") {
+				i++
+				continue
+			}
+			if strings.EqualFold(words[i], "COUNT") && i+1 < len(words) {
+				if n, err := strconv.ParseInt(words[i+1], 10, 64); err == nil && n > queryMaxRows {
+					words[i+1] = strconv.Itoa(queryMaxRows)
+				}
+				i++
+			}
+		}
+	}
+	return words
 }
 
 // splitRedisLine splits on spaces, honouring '...' and "..." quoting and
@@ -100,11 +205,8 @@ func splitRedisLine(line string) ([]string, error) {
 // (pkg/proxy/server.go getRedisConn): the username is sent only when the
 // platform says to authenticate with one and it is not JumpServer's "null"
 // placeholder; TLS when the asset asks for it, unverified as in Koko.
-//
-// ponytail: one node only. A cluster-mode instance answers keys on other
-// shards with MOVED, which comes back as the error; follow redirects if
-// that turns out to matter.
-func runRedis(ctx context.Context, token *model.ConnectToken, dial dialFunc, args []any) (QueryResult, error) {
+// Cluster MOVED redirects are followed once, reusing the same dialer, auth and TLS.
+func runRedis(ctx context.Context, token *model.ConnectToken, dial dialFunc, args []any, database string) (QueryResult, error) {
 	port := token.Asset.ProtocolPort("redis")
 	if port == 0 {
 		port = 6379
@@ -113,7 +215,11 @@ func runRedis(ctx context.Context, token *model.ConnectToken, dial dialFunc, arg
 	if p, ok := token.Platform.GetProtocolSetting("redis"); !ok || !p.GetSetting().AuthUsername || token.Account.IsNull() {
 		username = ""
 	}
-	db, _ := strconv.Atoi(token.Asset.SpecInfo.DBName)
+	dbName := token.Asset.SpecInfo.DBName
+	if database != "" {
+		dbName = database
+	}
+	db, _ := strconv.Atoi(dbName)
 	opts := &redis.Options{
 		Addr:     net.JoinHostPort(token.Asset.Address, strconv.Itoa(port)),
 		Username: username, Password: token.Account.Secret, DB: db,
@@ -130,22 +236,64 @@ func runRedis(ctx context.Context, token *model.ConnectToken, dial dialFunc, arg
 	if token.Asset.SpecInfo.UseSSL {
 		opts.TLSConfig = &tls.Config{InsecureSkipVerify: true, ServerName: token.Asset.Address}
 	}
-	client := redis.NewClient(opts)
-	defer client.Close()
 
-	// ponytail: the reply is read whole before redisRows caps it, so an
-	// LRANGE 0 -1 or HGETALL on a huge key costs jmsd that much memory once.
-	// Clamp range arguments if that ever bites.
-	reply, err := client.Do(ctx, args...).Result()
+	reply, err := execRedis(ctx, opts, args)
+	if nextAddr, ok := movedAddr(err); ok {
+		movedOpts := *opts
+		movedOpts.Addr = nextAddr
+		if opts.TLSConfig != nil {
+			host, _, _ := net.SplitHostPort(nextAddr)
+			tlsCfg := opts.TLSConfig.Clone()
+			tlsCfg.ServerName = host
+			movedOpts.TLSConfig = tlsCfg
+		}
+		reply, err = execRedis(ctx, &movedOpts, args)
+	}
 	if errors.Is(err, redis.Nil) {
 		return QueryResult{Rows: [][]*string{{nil}}}, nil
 	}
 	if err != nil {
 		return QueryResult{}, err
 	}
-	// INFO is the one reply that is a document rather than a value; a GET
-	// whose value holds newlines must stay one cell.
-	return redisRows(reply, strings.EqualFold(fmt.Sprint(args[0]), "info")), nil
+	cmdHead := make([]string, 0, 2)
+	for i := 0; i < len(args) && i < 2; i++ {
+		cmdHead = append(cmdHead, fmt.Sprint(args[i]))
+	}
+	return redisRows(reply, redisLineReplies[redisCommandKey(cmdHead)]), nil
+}
+
+func execRedis(ctx context.Context, opts *redis.Options, args []any) (any, error) {
+	client := redis.NewClient(opts)
+	defer client.Close()
+	return client.Do(ctx, args...).Result()
+}
+
+func movedAddr(err error) (string, bool) {
+	if err == nil {
+		return "", false
+	}
+	fields := strings.Fields(err.Error())
+	if len(fields) != 3 || fields[0] != "MOVED" {
+		return "", false
+	}
+	if _, err := strconv.Atoi(fields[1]); err != nil {
+		return "", false
+	}
+	host, portStr, err := net.SplitHostPort(fields[2])
+	if err != nil || host == "" {
+		return "", false
+	}
+	port, err := strconv.Atoi(portStr)
+	if err != nil || port < 1 || port > 65535 {
+		return "", false
+	}
+	if strings.EqualFold(host, "localhost") {
+		return "", false
+	}
+	if ip := net.ParseIP(host); ip != nil && (ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()) {
+		return "", false
+	}
+	return fields[2], true
 }
 
 // redisRows lays a reply out one value per row, as redis-cli --raw does.
