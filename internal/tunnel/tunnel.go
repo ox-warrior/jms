@@ -35,6 +35,7 @@ import (
 	"github.com/leiyupeng/jumpserver-cli/internal/jmsd"
 	"github.com/leiyupeng/jumpserver-cli/internal/jmsdclient"
 	"github.com/leiyupeng/jumpserver-cli/internal/jmslog"
+	"github.com/leiyupeng/jumpserver-cli/internal/sshclient"
 )
 
 // ErrDestinationRefused is what a policy refusal from jmsd looks like on this
@@ -210,8 +211,33 @@ func (l *link) reconnect(staleGen uint64) error {
 	}
 
 	l.client, l.cfg, l.gen = client, cfg, l.gen+1
+	go watch(client)
 	jmslog.Printf("tunnel: connected to %s (host key %s)", cfg.Addr, ssh.FingerprintSHA256(hostKey))
 	return nil
+}
+
+// watch closes client once it stops answering keepalives, and returns when
+// client is closed for any reason.
+//
+// Without it a network drop wedged the tunnel: the old connection got no RST,
+// so client.Dial in openStream sent its channel open into a dead socket and
+// waited forever -- x/crypto/ssh has no timeout there, and TCP keepalive does
+// not fire while that open sits unacknowledged. No Dial ever failed, so
+// reconnect never ran, and after a Wi-Fi switch or VPN reconnect (new source
+// IP) it stayed that way until the kernel gave up, many minutes later.
+// Closing the client fails every pending Dial and ends every pipe on it, which
+// routes the next stream through outcomeBroken into a fresh reconnect.
+func watch(client *ssh.Client) {
+	stop := make(chan struct{})
+	lost := make(chan error, 1)
+	go func() { _ = client.Wait(); close(stop) }()
+	sshclient.KeepAlive(sshclient.Ping(client), sshclient.KeepaliveInterval, stop, lost)
+	select {
+	case err := <-lost:
+		jmslog.Printf("tunnel: %v; dropping it, next stream reconnects", err)
+		_ = client.Close()
+	default: // stopped because the client was closed elsewhere
+	}
 }
 
 // dialTunnel dials and handshakes, honouring ctx and a deadline.

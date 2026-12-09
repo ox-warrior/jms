@@ -111,3 +111,22 @@ func TestMatchAssetByIP(t *testing.T) {
 		t.Fatal("a partial IP matched")
 	}
 }
+
+// A miss on an unregistered RDS reader endpoint, or on a partial name, has to
+// point at the asset that exists -- and never at another kind's.
+func TestSimilarAssetsOnMiss(t *testing.T) {
+	assets := []jmsd.AssetRow{
+		{ID: "1", Name: "aws-prod-eng-podcast-db", Address: "prod-eng-podcast.cluster-abc.us-east-1.rds.amazonaws.com", Category: "database", Type: "mysql"},
+		{ID: "2", Name: "podcast-web", Address: "10.0.0.5", Category: "host"},
+		{ID: "3", Name: "other-db", Address: "other.cluster-abc.us-east-1.rds.amazonaws.com", Category: "database", Type: "mysql"},
+	}
+	for _, name := range []string{"prod-eng-podcast.cluster-ro-abc.us-east-1.rds.amazonaws.com", "PODCAST", "prod-eng-podcast"} {
+		got := similarAssets(assets, jmsd.ResourceRDS, name)
+		if len(got) != 1 || got[0].ID != "1" {
+			t.Errorf("similarAssets(rds, %q) = %v, want only the podcast database", name, got)
+		}
+	}
+	if got := similarAssets(assets, jmsd.ResourceEC2, "10.0.0.9"); len(got) != 0 {
+		t.Errorf("similarAssets(ec2, 10.0.0.9) = %v, want none: an IP's first octet is not a name", got)
+	}
+}

@@ -55,19 +55,19 @@ type Release struct {
 // not yet uploaded) compares as local > published and this returns false. Both
 // roads lead to leaving a developer's binary alone.
 func isNewer(published, local string) (bool, error) {
-	order, err := compareVersions(published, local)
+	order, err := CompareVersions(published, local)
 	if err != nil {
 		return false, err
 	}
 	return order > 0, nil
 }
 
-// compareVersions returns -1, 0 or +1 as a sorts before, with, or after b.
+// CompareVersions returns -1, 0 or +1 as a sorts before, with, or after b.
 // Both must be exactly three dot-separated runs of digits: this repo has only
 // ever published X.Y.Z (see internal/version.Version and the grep in
 // scripts/release.sh that reads it), and accepting looser shapes here would
 // mean inventing an ordering for suffixes nothing produces.
-func compareVersions(a, b string) (int, error) {
+func CompareVersions(a, b string) (int, error) {
 	fieldsA, err := parseVersion(a)
 	if err != nil {
 		return 0, err

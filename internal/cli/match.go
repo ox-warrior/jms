@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 
 	"github.com/leiyupeng/jumpserver-cli/internal/jmsd"
@@ -93,6 +94,53 @@ func describeAccounts(options []jmsd.AccountOption) string {
 		names[i] = describeAccount(a)
 	}
 	return strings.Join(names, ", ")
+}
+
+// maxSimilar caps the list a miss prints: the point is "did you mean", and a
+// one-word guess like "db" can hit hundreds of assets.
+const maxSimilar = 10
+
+// similarAssets is what a miss offers instead of a bare "not found": the
+// caller's assets of the same kind whose name or address contains what was
+// typed, case-insensitively. A hostname's first label is tried too, because
+// the usual miss is an address JumpServer never registered -- an RDS reader
+// endpoint "x.cluster-ro-..." whose writer "x.cluster-..." is the asset.
+//
+// Only ever listed, never connected to: matchAsset stays exact (§8.1), so the
+// caller -- an agent or script -- has to come back with one of these names.
+func similarAssets(assets []jmsd.AssetRow, kind jmsd.ResourceKind, name string) []jmsd.AssetRow {
+	keys := []string{strings.ToLower(name)}
+	if label, _, ok := strings.Cut(keys[0], "."); ok && label != "" && net.ParseIP(name) == nil {
+		keys = append(keys, label)
+	}
+	var out []jmsd.AssetRow
+	for _, a := range assets {
+		if !jmsd.MatchesKind(kind, a.Category, a.Type) {
+			continue
+		}
+		n, addr := strings.ToLower(a.Name), strings.ToLower(a.Address)
+		for _, k := range keys {
+			if strings.Contains(n, k) || strings.Contains(addr, k) {
+				out = append(out, a)
+				break
+			}
+		}
+	}
+	return out
+}
+
+// describeSimilar renders similarAssets for an error message: name and
+// address, since either one is what the caller can pass back.
+func describeSimilar(assets []jmsd.AssetRow) string {
+	names := make([]string, 0, maxSimilar)
+	for _, a := range assets[:min(len(assets), maxSimilar)] {
+		names = append(names, fmt.Sprintf("%s (%s)", a.Name, a.Address))
+	}
+	more := ""
+	if len(assets) > maxSimilar {
+		more = fmt.Sprintf(", ... %d more", len(assets)-maxSimilar)
+	}
+	return strings.Join(names, ", ") + more
 }
 
 // describeAssets renders every candidate asset for an error message, e.g.

@@ -8,12 +8,10 @@
 // keeping them in step.
 package version
 
-// Version is the version of this build -- of BOTH binaries. jms and jmsd are
-// built from one repo and released together, which is what makes the update
-// check in the TUI meaningful: jmsd reports this value over /v1/whoami, jms
-// compares it against its own compiled-in copy, and any difference means the
-// two binaries came from different builds. A laptop running a stale jms is
-// exactly that case.
+// Version is the version of this build, of whichever binary it is. jms and
+// jmsd are versioned from one sequence but released separately -- most
+// releases are jms alone -- so the two numbers routinely differ and that is not
+// a problem in itself (see MinJmsd for what is).
 //
 // Injected by scripts/release.sh from the git tag:
 //
@@ -31,6 +29,20 @@ package version
 // to replace itself with a release, which is right -- the local tree is not
 // behind the release, it is unrelated to it.
 var Version = "dev"
+
+// MinJmsd is the oldest jmsd this jms works fully against. The TUI warns only
+// when the jmsd it reaches reports something older.
+//
+// Bump it in the same change that makes jms depend on something jmsd only
+// started serving -- a new endpoint, a new field (cloud metadata was one). It
+// stays put for jms-only releases, which is what keeps those from nagging
+// every user about a jmsd that is perfectly fine. Forgetting to bump it fails
+// silent: the new feature just looks empty against an old jmsd, which is why
+// jmsd is still released first.
+//
+// Not the reverse ("oldest jms this jmsd accepts"): a stale jms is already
+// handled by the forced self-update at startup.
+const MinJmsd = "0.4.5"
 
 // JumpServerBaseline is the JumpServer/Koko release THIS CLIENT was developed
 // and verified against.

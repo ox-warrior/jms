@@ -10,7 +10,8 @@ import (
 
 func TestUpdateNotice(t *testing.T) {
 	t.Parallel()
-	matched := buildInfo{version: "0.1.1", jumpServerBaseline: "v4.10.16"}
+	local := buildInfo{version: "0.4.3", minJmsd: "0.4.2", jumpServerBaseline: "v4.10.16"}
+	jmsdAt := func(v string) buildInfo { return buildInfo{version: v, jumpServerBaseline: "v4.10.16"} }
 
 	for _, tc := range []struct {
 		name          string
@@ -21,59 +22,57 @@ func TestUpdateNotice(t *testing.T) {
 	}{
 		{
 			name:  "same build says nothing",
-			local: matched, remote: matched,
+			local: local, remote: jmsdAt("0.4.3"),
 		},
 		{
-			name:   "stale client is told to update",
-			local:  matched,
-			remote: buildInfo{version: "0.2.0", jumpServerBaseline: "v4.10.16"},
-			// Both numbers: "please update" without saying from what to what
-			// leaves the user nothing to check against.
-			wantNamed: []string{"0.1.1", "0.2.0"},
+			// The regression: a jms-only release (0.4.3 against a 0.4.2 jmsd
+			// that it does not need anything new from) told every user
+			// "jms 需更新" -- the wrong side, and nothing anyone could act on.
+			name:  "jms-only release against a compatible jmsd stays quiet",
+			local: local, remote: jmsdAt("0.4.2"),
 		},
 		{
-			// jmsd is the one lagging here. Still worth saying: the two came
-			// from different builds either way, and which side needs moving is
-			// obvious from the two numbers shown.
-			name:      "client ahead of jmsd still reports the mismatch",
-			local:     buildInfo{version: "0.2.0", jumpServerBaseline: "v4.10.16"},
-			remote:    matched,
-			wantNamed: []string{"0.2.0", "0.1.1"},
+			name:  "jmsd newer than this jms stays quiet",
+			local: local, remote: jmsdAt("0.5.0"),
+		},
+		{
+			// Both numbers: "please upgrade" without saying from what to what
+			// leaves the operator nothing to check against.
+			name:      "jmsd older than MinJmsd is told to upgrade",
+			local:     local,
+			remote:    jmsdAt("0.4.1"),
+			wantNamed: []string{"jmsd 需升级", "0.4.1", "0.4.2"},
 		},
 		{
 			name:      "jumpserver baseline drift is reported on its own",
-			local:     matched,
-			remote:    buildInfo{version: "0.1.1", jumpServerBaseline: "v4.12.0"},
+			local:     local,
+			remote:    buildInfo{version: "0.4.3", jumpServerBaseline: "v4.12.0"},
 			wantNamed: []string{"JumpServer", "v4.10.16", "v4.12.0"},
 		},
 		{
-			// Both at once: one notice carrying both facts, build version
-			// first because it is the actionable one.
-			name:      "both mismatches land in one notice",
-			local:     matched,
-			remote:    buildInfo{version: "0.2.0", jumpServerBaseline: "v4.12.0"},
-			wantNamed: []string{"0.2.0", "v4.12.0", "·"},
+			name:      "both problems land in one notice",
+			local:     local,
+			remote:    buildInfo{version: "0.4.1", jumpServerBaseline: "v4.12.0"},
+			wantNamed: []string{"0.4.1", "v4.12.0", "·"},
 		},
 		{
-			// The case that must NOT warn: a jmsd from before these fields
-			// existed sends nothing, and "nothing" is not evidence of a
-			// mismatch. Warning here would nag on every single launch against
-			// an older daemon, which is exactly how a notice gets ignored.
+			// A jmsd from before these fields existed sends nothing, and
+			// "nothing" is not evidence of a problem.
 			name:  "jmsd too old to report anything stays quiet",
-			local: matched, remote: buildInfo{},
+			local: local, remote: buildInfo{},
 		},
 		{
-			// Half-old jmsd: reports its build but not its baseline. The
-			// unreported field is skipped, the reported one still checked.
+			// A source build: "dev" is not a version, so there is nothing to
+			// compare and nothing to warn about.
+			name:   "dev build on either side stays quiet",
+			local:  buildInfo{version: "dev", minJmsd: "0.4.2", jumpServerBaseline: "v4.10.16"},
+			remote: jmsdAt("dev"),
+		},
+		{
 			name:      "missing baseline alone does not suppress the version check",
-			local:     matched,
-			remote:    buildInfo{version: "0.2.0"},
-			wantNamed: []string{"0.2.0"},
-		},
-		{
-			name:   "missing baseline with matching version stays quiet",
-			local:  matched,
-			remote: buildInfo{version: "0.1.1"},
+			local:     local,
+			remote:    buildInfo{version: "0.4.1"},
+			wantNamed: []string{"0.4.1"},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -127,7 +126,7 @@ func TestDescribeServerVersionNamesTheUnreportedCase(t *testing.T) {
 // already has and the reason this is not in the status bar.
 func TestUpdateNoticeSurvivesStatusChanges(t *testing.T) {
 	w, _ := newTestWorkspace(t, nil)
-	w.SetUpdateNotice(updateNotice(buildInfo{version: "0.1.0", jumpServerBaseline: "v4.10.16"}, buildInfo{version: "0.2.0", jumpServerBaseline: "v4.10.16"}))
+	w.SetUpdateNotice(updateNotice(buildInfo{version: "0.4.3", minJmsd: "0.4.2", jumpServerBaseline: "v4.10.16"}, buildInfo{version: "0.4.1", jumpServerBaseline: "v4.10.16"}))
 
 	for _, c := range []struct {
 		level  statusLevel
@@ -139,7 +138,7 @@ func TestUpdateNoticeSurvivesStatusChanges(t *testing.T) {
 		{statusOK, "ready"},
 	} {
 		w.setStatus("alice@corp.com", c.level, c.status)
-		if text := w.header.GetText(true); !strings.Contains(text, "需更新") {
+		if text := w.header.GetText(true); !strings.Contains(text, "需升级") {
 			t.Fatalf("header lost the update notice after setStatus(%q): %q", c.status, text)
 		}
 	}
@@ -149,7 +148,7 @@ func TestUpdateNoticeSurvivesStatusChanges(t *testing.T) {
 func TestSetUpdateNoticeKeepsCurrentStatus(t *testing.T) {
 	w, _ := newTestWorkspace(t, nil)
 	w.setStatus("alice@corp.com", statusOK, "ready")
-	w.SetUpdateNotice(updateNotice(buildInfo{version: "0.1.0", jumpServerBaseline: "v4.10.16"}, buildInfo{version: "0.2.0", jumpServerBaseline: "v4.10.16"}))
+	w.SetUpdateNotice(updateNotice(buildInfo{version: "0.4.3", minJmsd: "0.4.2", jumpServerBaseline: "v4.10.16"}, buildInfo{version: "0.4.1", jumpServerBaseline: "v4.10.16"}))
 
 	text := w.header.GetText(true)
 	if !strings.Contains(text, "ready") {
@@ -166,7 +165,7 @@ func TestNoNoticeLeavesHeaderClean(t *testing.T) {
 	w.SetUpdateNotice("")
 	w.setStatus("alice@corp.com", statusOK, "ready")
 
-	if text := w.header.GetText(true); strings.Contains(text, "需更新") {
+	if text := w.header.GetText(true); strings.Contains(text, "需升级") {
 		t.Errorf("header = %q, want no update notice", text)
 	}
 }

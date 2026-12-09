@@ -17,8 +17,8 @@
 #         凭据和只读库账号的服务放到公开分发里没有道理。
 #
 # VERSION 必须一路传到 ldflags。internal/version.Version 源码里躺的是 "dev"，
-# 而 /v1/whoami 报的就是这个值、客户端拿它跟自己比——编出一个 dev 的 jmsd
-# 会让每个人的界面顶上都挂一条「版本不一致」，指向错的方向。
+# 而 /v1/whoami 报的就是这个值、客户端拿它跟 version.MinJmsd 比——编出一个
+# dev 的 jmsd，这个兼容检查就失效了。
 
 MODULE  := github.com/leiyupeng/jumpserver-cli
 VERSION ?= dev
@@ -102,7 +102,7 @@ jmsd-release: ## 交叉编译部署用的 jmsd（要 VERSION=x.y.z）
 	@echo "  sudo systemctl start jmsd && sudo journalctl -u jmsd -n 20"
 	@echo
 	@echo "先部 jmsd 再发 jms：新 jms 连老 jmsd 拿不到云元数据，d 面板和"
-	@echo "OWNER/INSTANCE TYPE/MODULE 三列会全空，而界面只会说「jms 需更新」。"
+	@echo "OWNER/INSTANCE TYPE/MODULE 三列会全空；jms 依赖 jmsd 新东西时记得调 version.MinJmsd，界面才会提示。"
 
 release: ## 交叉编译 jms 并上传 CDN（要 VERSION=x.y.z，会覆盖生产）
 	@[ "$(VERSION)" != "dev" ] || { \

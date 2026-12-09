@@ -156,7 +156,7 @@ func runHeadless(ctx context.Context, target headlessTarget, deps headlessDeps) 
 		asset, candidates, err = matchAsset(assets, target.Kind, target.Name)
 	}
 	if err != nil {
-		return resolveErr(describeAssetMatchFailure(err, target, candidates))
+		return resolveErr(describeAssetMatchFailure(err, target, candidates, assets))
 	}
 	jmslog.Debugf("-c %s: matched asset id=%s category=%s type=%s", target.Name, asset.ID, asset.Category, asset.Type)
 
@@ -270,9 +270,15 @@ func runHeadless(ctx context.Context, target headlessTarget, deps headlessDeps) 
 	return nil
 }
 
-func describeAssetMatchFailure(err error, target headlessTarget, candidates []jmsd.AssetRow) error {
+// describeAssetMatchFailure says what went wrong and what to pass instead.
+// The list only ever holds assets the caller may reach: a miss can also mean
+// no permission, and JumpServer hides those assets from the listing entirely.
+func describeAssetMatchFailure(err error, target headlessTarget, candidates, assets []jmsd.AssetRow) error {
 	if errors.Is(err, ErrAssetAmbiguous) {
 		return fmt.Errorf("-c %s %s: %w -- candidates: %s", target.Kind, target.Name, err, describeAssets(candidates))
+	}
+	if similar := similarAssets(assets, target.Kind, target.Name); errors.Is(err, ErrAssetNotFound) && len(similar) > 0 {
+		return fmt.Errorf("-c %s %s: %w -- similar (%d): %s", target.Kind, target.Name, err, len(similar), describeSimilar(similar))
 	}
 	return fmt.Errorf("-c %s %s: %w", target.Kind, target.Name, err)
 }

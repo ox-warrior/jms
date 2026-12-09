@@ -19,6 +19,7 @@ import (
 	"github.com/leiyupeng/jumpserver-cli/internal/jmsd"
 	"github.com/leiyupeng/jumpserver-cli/internal/jmsdclient"
 	"github.com/leiyupeng/jumpserver-cli/internal/jmslog"
+	"github.com/leiyupeng/jumpserver-cli/internal/selfupdate"
 	"github.com/leiyupeng/jumpserver-cli/internal/sshclient"
 	"github.com/leiyupeng/jumpserver-cli/internal/version"
 )
@@ -252,6 +253,8 @@ func (u *UI) applyWorkspaceLoad(workspace *Workspace, query ResourceQuery, nodes
 type buildInfo struct {
 	// version is the jms/jmsd build version.
 	version string
+	// minJmsd is only set on the local side: version.MinJmsd.
+	minJmsd string
 	// jumpServerBaseline is the JumpServer release that side was verified
 	// against. Declared independently on each side (see
 	// jmsd.JumpServerBaseline) precisely so the two can disagree.
@@ -260,33 +263,27 @@ type buildInfo struct {
 
 // localBuild is what this jms declares about itself.
 func localBuild() buildInfo {
-	return buildInfo{version: version.Version, jumpServerBaseline: version.JumpServerBaseline}
+	return buildInfo{version: version.Version, minJmsd: version.MinJmsd, jumpServerBaseline: version.JumpServerBaseline}
 }
 
 // updateNotice compares this build against the jmsd answering and returns the
 // line to show the user, or "" when there is nothing to say.
 //
-// Two things are checked, and both land in the same notice because they are
-// the same message to the user: the halves of this system are out of step.
+//  1. jmsd older than version.MinJmsd. Not "versions differ": most releases
+//     are jms alone, and comparing for equality put a "jms 需更新" in every
+//     header after each one -- pointing the wrong way, at a jms that was the
+//     newer side. A stale jms is not this check's job either; the forced
+//     self-update at startup already handles it.
+//  2. The JumpServer baseline each side was verified against.
 //
-//  1. The build version. jms and jmsd ship from one repo and are released
-//     together, so a difference means the two binaries came from different
-//     builds -- in practice a laptop whose jms was never re-copied after jmsd
-//     was upgraded. Nothing in this story is a package manager, so nobody
-//     notices that on the user's behalf.
-//  2. The JumpServer baseline each side was verified against. Listed second
-//     because it is the less actionable of the two.
-//
-// An empty value from jmsd means it predates that field and simply cannot
-// answer, which is reported as nothing at all. Warning on the strength of a
-// value that was never sent would be a false alarm on every single launch
-// against an older daemon -- and a notice that cries wolf every time is one
+// An empty or unparseable value (jmsd predating the field, a "dev" build) is
+// reported as nothing at all. A notice that cries wolf on every launch is one
 // nobody reads when it finally matters.
 func updateNotice(local, remote buildInfo) string {
 	var problems []string
-	if remote.version != "" && remote.version != local.version {
+	if order, err := selfupdate.CompareVersions(remote.version, local.minJmsd); err == nil && order < 0 {
 		problems = append(problems,
-			fmt.Sprintf("jms 需更新:本地 %s / jmsd %s", local.version, remote.version))
+			fmt.Sprintf("jmsd 需升级:jmsd %s / 本 jms 需要 %s+", remote.version, local.minJmsd))
 	}
 	if remote.jumpServerBaseline != "" && remote.jumpServerBaseline != local.jumpServerBaseline {
 		problems = append(problems,
