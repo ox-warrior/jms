@@ -15,6 +15,10 @@ func TestReadOnlyMongoCommand(t *testing.T) {
 		{`{"aggregate": "events", "pipeline": [{"$match": {"uid": 1}}], "cursor": {}}`, true},
 		{`{"count": "events", "$db": "logs"}`, true},
 		{`{"listDatabases": 1}`, true},
+		{`{"explain": {"find": "events", "filter": {"uid": 1}}}`, true},
+		{`{"hostInfo": 1}`, true},
+		{`{"explain": {"aggregate": "events", "pipeline": [{"$out": "copy"}]}}`, false},
+		{`{"explain": {"explain": {"find": "events"}}}`, false},
 		{`{"aggregate": "events", "pipeline": [{"$out": "copy"}], "cursor": {}}`, false},
 		{`{"aggregate": "events", "pipeline": [{"$merge": {"into": "x"}}], "cursor": {}}`, false},
 		{`{"insert": "events", "documents": [{}]}`, false},
@@ -48,5 +52,8 @@ func TestReadOnlyMongoCommandCapsResults(t *testing.T) {
 	}
 	if q, _ = readOnlyMongoCommand(`{"count": "e", "$db": "logs"}`); q.db != "logs" || lookup(q.cmd, "$db") != nil {
 		t.Errorf("$db not taken out: db=%q cmd=%v", q.db, q.cmd)
+	}
+	if q, _ = readOnlyMongoCommand(`{"explain": {"find": "e"}}`); lookup(lookup(q.cmd, "explain").(bson.D), "limit") != nil {
+		t.Errorf("explain unexpectedly capped inner find: %v", q.cmd)
 	}
 }

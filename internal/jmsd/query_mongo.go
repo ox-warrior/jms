@@ -21,9 +21,9 @@ import (
 // {...}} -- rather than mongosh's db.events.find(...), which is JavaScript and
 // would need a JavaScript parser to take apart safely.
 var mongoReadCommands = map[string]bool{
-	"find": true, "aggregate": true, "count": true, "distinct": true,
+	"find": true, "aggregate": true, "count": true, "distinct": true, "explain": true,
 	"listCollections": true, "listIndexes": true, "listDatabases": true,
-	"dbStats": true, "collStats": true, "serverStatus": true,
+	"dbStats": true, "collStats": true, "serverStatus": true, "hostInfo": true,
 	"ping": true, "buildInfo": true, "hello": true, "replSetGetStatus": true,
 }
 
@@ -41,9 +41,6 @@ func readOnlyMongoCommand(text string) (mongoQuery, error) {
 	if err := bson.UnmarshalExtJSON([]byte(text), false, &cmd); err != nil {
 		return mongoQuery{}, fmt.Errorf(`a MongoDB query is a command document in JSON, e.g. {"find": "events", "filter": {"uid": 1}, "limit": 10}: %w`, err)
 	}
-	if len(cmd) == 0 {
-		return mongoQuery{}, errors.New("empty command document")
-	}
 	q := mongoQuery{}
 	// "$db" picks the database, as in MongoDB's own wire format.
 	for i, e := range cmd {
@@ -53,34 +50,66 @@ func readOnlyMongoCommand(text string) (mongoQuery, error) {
 			break
 		}
 	}
+	checked, db, err := validateMongoCmd(cmd, true)
+	if err != nil {
+		return mongoQuery{}, err
+	}
+	if q.db == "" && db != "" {
+		q.db = db
+	}
+	q.cmd = checked
+	return q, nil
+}
+
+func validateMongoCmd(cmd bson.D, capResults bool) (bson.D, string, error) {
+	if len(cmd) == 0 {
+		return nil, "", errors.New("empty command document")
+	}
 	name := cmd[0].Key
 	if !mongoReadCommands[name] {
-		return mongoQuery{}, fmt.Errorf("MongoDB command %q is not allowed; only reads such as find, aggregate, count, distinct, listCollections, dbStats are", name)
+		return nil, "", fmt.Errorf("MongoDB command %q is not allowed; only reads such as find, aggregate, count, distinct, explain, listCollections, dbStats are", name)
 	}
+	var db string
 	switch name {
+	case "explain":
+		if !capResults {
+			return nil, "", errors.New("nested explain is not allowed")
+		}
+		inner, ok := cmd[0].Value.(bson.D)
+		if !ok || len(inner) == 0 {
+			return nil, "", errors.New("explain target must be a command document")
+		}
+		checked, _, err := validateMongoCmd(inner, false)
+		if err != nil {
+			return nil, "", fmt.Errorf("explain target: %w", err)
+		}
+		cmd[0].Value = checked
 	case "aggregate":
 		// The two stages that write: they would turn a read into a
 		// collection replace or a merge.
 		pipeline, _ := lookup(cmd, "pipeline").(bson.A)
 		for _, stage := range pipeline {
 			if d, ok := stage.(bson.D); ok && len(d) > 0 && (d[0].Key == "$out" || d[0].Key == "$merge") {
-				return mongoQuery{}, fmt.Errorf("aggregate stage %s writes and is not allowed", d[0].Key)
+				return nil, "", fmt.Errorf("aggregate stage %s writes and is not allowed", d[0].Key)
 			}
 		}
-		// One more than the cap, so a result that reached it is told apart
-		// from one that is exactly that long.
-		cmd = set(cmd, "pipeline", append(pipeline, bson.D{{Key: "$limit", Value: queryMaxRows + 1}}))
-		cmd = set(cmd, "cursor", bson.D{{Key: "batchSize", Value: queryMaxRows + 1}})
-	case "find":
-		if n, ok := asInt(lookup(cmd, "limit")); !ok || n <= 0 || n > queryMaxRows {
-			cmd = set(cmd, "limit", queryMaxRows+1)
+		if capResults {
+			// One more than the cap, so a result that reached it is told apart
+			// from one that is exactly that long.
+			cmd = set(cmd, "pipeline", append(pipeline, bson.D{{Key: "$limit", Value: queryMaxRows + 1}}))
+			cmd = set(cmd, "cursor", bson.D{{Key: "batchSize", Value: queryMaxRows + 1}})
 		}
-		cmd = set(cmd, "batchSize", queryMaxRows+1)
+	case "find":
+		if capResults {
+			if n, ok := asInt(lookup(cmd, "limit")); !ok || n <= 0 || n > queryMaxRows {
+				cmd = set(cmd, "limit", queryMaxRows+1)
+			}
+			cmd = set(cmd, "batchSize", queryMaxRows+1)
+		}
 	case "listDatabases":
-		q.db = "admin"
+		db = "admin"
 	}
-	q.cmd = cmd
-	return q, nil
+	return cmd, db, nil
 }
 
 // runMongo connects as token's account with Koko's URI rules

@@ -1,6 +1,7 @@
 package jmsd
 
 import (
+	"errors"
 	"reflect"
 	"testing"
 )
@@ -14,10 +15,21 @@ func TestReadOnlyRedisCommand(t *testing.T) {
 		{`hget "a key" 'f 1'`, []any{"hget", "a key", "f 1"}},
 		{`get "q\"uote"`, []any{"get", `q"uote`}},
 		{`MEMORY USAGE k`, []any{"MEMORY", "USAGE", "k"}},
+		{`ROLE`, []any{"ROLE"}},
+		{`CLUSTER NODES`, []any{"CLUSTER", "NODES"}},
+		{`CLIENT LIST`, []any{"CLIENT", "LIST"}},
+		{`MEMORY DOCTOR`, []any{"MEMORY", "DOCTOR"}},
+		{`XINFO GROUPS mystream`, []any{"XINFO", "GROUPS", "mystream"}},
+		{`LRANGE list 0 -1`, []any{"LRANGE", "list", "0", "1000"}},
+		{`XRANGE s - +`, []any{"XRANGE", "s", "-", "+", "COUNT", "1001"}},
+		{`ZRANGEBYSCORE z 0 9`, []any{"ZRANGEBYSCORE", "z", "0", "9", "LIMIT", "0", "1001"}},
 		{`SCAN 0 MATCH user:* COUNT 100`, []any{"SCAN", "0", "MATCH", "user:*", "COUNT", "100"}},
+		{`SCAN 0 COUNT 99999`, []any{"SCAN", "0", "COUNT", "1000"}},
+		{`CLUSTER FAILOVER`, nil},
+		{`CLIENT KILL 1.2.3.4:5`, nil},
 		{`KEYS *`, nil},       // stalls the server
 		{`CONFIG GET *`, nil}, // returns requirepass
-		{`MEMORY PURGE`, nil}, // only USAGE
+		{`MEMORY PURGE`, nil}, // only USAGE/STATS/DOCTOR
 		{`SET k v`, nil},
 		{`DEL k`, nil},
 		{`FLUSHALL`, nil},
@@ -34,6 +46,23 @@ func TestReadOnlyRedisCommand(t *testing.T) {
 		}
 		if err != nil || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%q = %v, %v; want %v", tc.line, got, err, tc.want)
+		}
+	}
+}
+
+func TestMovedAddr(t *testing.T) {
+	if addr, ok := movedAddr(errors.New("MOVED 3999 10.0.1.5:6379")); !ok || addr != "10.0.1.5:6379" {
+		t.Errorf("valid MOVED: got (%q, %v)", addr, ok)
+	}
+	for _, msg := range []string{
+		"MOVED 3999 127.0.0.1:6379",
+		"MOVED 3999 169.254.169.254:6379",
+		"MOVED 3999 localhost:6379",
+		"MOVED 3999 [::1]:6379",
+		"ERR syntax error",
+	} {
+		if addr, ok := movedAddr(errors.New(msg)); ok {
+			t.Errorf("%q: got (%q, true), want rejected", msg, addr)
 		}
 	}
 }
