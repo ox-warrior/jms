@@ -42,7 +42,7 @@ var Version = "dev"
 //
 // Not the reverse ("oldest jms this jmsd accepts"): a stale jms is already
 // handled by the forced self-update at startup.
-const MinJmsd = "0.4.2"
+const MinJmsd = "0.4.5"
 
 // JumpServerBaseline is the JumpServer/Koko release THIS CLIENT was developed
 // and verified against.
