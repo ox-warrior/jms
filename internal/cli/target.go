@@ -54,6 +54,9 @@ func parseCommandFlags(flags rootFlags) (*shortcutTarget, error) {
 		if flags.account != "" {
 			return nil, errors.New("--account requires -c \"type name\"")
 		}
+		if flags.database != "" {
+			return nil, errors.New("--database requires -c \"type name\" -- query")
+		}
 		if flags.remoteCommand != "" {
 			return nil, errors.New("a remote command requires -c \"type name\", as in: jms -c \"ec2 name\" -- uptime")
 		}
@@ -65,6 +68,9 @@ func parseCommandFlags(flags rootFlags) (*shortcutTarget, error) {
 	}
 	if flags.account != "" && target.Name == "" {
 		return nil, errors.New("--account requires -c \"type name\" (a name, not just a type)")
+	}
+	if flags.database != "" && (target.Name == "" || flags.remoteCommand == "") {
+		return nil, errors.New("--database requires -c \"type name\" -- query")
 	}
 	if flags.remoteCommand != "" && target.Name == "" {
 		return nil, errors.New("a remote command requires -c \"type name\" (a name, not just a type)")

@@ -34,9 +34,10 @@ import (
 // headlessTarget is what "-c TYPE NAME" plus an optional --account resolved
 // to.
 type headlessTarget struct {
-	Kind    jmsd.ResourceKind
-	Name    string
-	Account string
+	Kind     jmsd.ResourceKind
+	Name     string
+	Account  string
+	Database string
 	// Command is what followed "--". Non-empty runs it instead of opening a
 	// shell, and makes the whole run non-interactive (see signIn).
 	Command string
@@ -184,6 +185,10 @@ func runHeadless(ctx context.Context, target headlessTarget, deps headlessDeps) 
 		return resolveErr(fmt.Errorf("%s is reached over %s; running a command needs ssh or one of %s",
 			asset.Name, protocol.Name, strings.Join(jmsd.QueryProtocols, ", ")))
 	}
+	if target.Database != "" && !isQuery {
+		return resolveErr(fmt.Errorf("--database only applies to database queries (%s), not %s",
+			strings.Join(jmsd.QueryProtocols, ", "), protocol.Name))
+	}
 
 	choose := chooseAccountFromTTY
 	if runCommand {
@@ -199,7 +204,7 @@ func runHeadless(ctx context.Context, target headlessTarget, deps headlessDeps) 
 	jmslog.Printf("-c %s: using account=%s (alias=%s) protocol=%s", asset.Name, account.Username, account.Alias, protocol.Name)
 
 	if runCommand && isQuery {
-		return runQuery(gate, asset, account, protocol.Name, target.Command)
+		return runQuery(gate, asset, account, protocol.Name, target.Command, target.Database)
 	}
 
 	isK8s := connectflow.IsK8sProtocol(protocol.Name)
@@ -284,9 +289,9 @@ func describeProtocols(options []jmsd.ProtocolOption) string {
 // cannot) and the rows come back as tab-separated text -- `mysql -B` with its
 // header line, or one value per line for Redis -- so they pipe into cut/awk
 // like any other output.
-func runQuery(gate *connectflow.Gate, asset jmsd.AssetRow, account jmsd.AccountOption, protocol, query string) error {
+func runQuery(gate *connectflow.Gate, asset jmsd.AssetRow, account jmsd.AccountOption, protocol, query, database string) error {
 	res, err := connectflow.WithMFA(gate, func() (jmsd.QueryResult, error) {
-		return gate.JC.Query(gate.Ctx, asset.ID, account.Alias, protocol, query)
+		return gate.JC.Query(gate.Ctx, asset.ID, account.Alias, protocol, query, database)
 	})
 	if err != nil {
 		return connectErr(err)

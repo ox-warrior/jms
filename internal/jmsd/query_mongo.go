@@ -87,7 +87,7 @@ func readOnlyMongoCommand(text string) (mongoQuery, error) {
 // (pkg/srvconn/conn_mongodb.go): authSource from the platform setting,
 // default admin; the platform's extra connection options appended; TLS,
 // unverified, when the asset asks for it.
-func runMongo(ctx context.Context, token *model.ConnectToken, dial dialFunc, q mongoQuery) (QueryResult, error) {
+func runMongo(ctx context.Context, token *model.ConnectToken, dial dialFunc, q mongoQuery, database string) (QueryResult, error) {
 	port := token.Asset.ProtocolPort("mongodb")
 	if port == 0 {
 		port = 27017
@@ -127,6 +127,9 @@ func runMongo(ctx context.Context, token *model.ConnectToken, dial dialFunc, q m
 	defer func() { _ = client.Disconnect(context.Background()) }()
 
 	db := q.db
+	if db == "" {
+		db = database
+	}
 	if db == "" {
 		db = token.Asset.SpecInfo.DBName
 	}

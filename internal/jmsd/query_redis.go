@@ -104,7 +104,7 @@ func splitRedisLine(line string) ([]string, error) {
 // ponytail: one node only. A cluster-mode instance answers keys on other
 // shards with MOVED, which comes back as the error; follow redirects if
 // that turns out to matter.
-func runRedis(ctx context.Context, token *model.ConnectToken, dial dialFunc, args []any) (QueryResult, error) {
+func runRedis(ctx context.Context, token *model.ConnectToken, dial dialFunc, args []any, database string) (QueryResult, error) {
 	port := token.Asset.ProtocolPort("redis")
 	if port == 0 {
 		port = 6379
@@ -113,7 +113,11 @@ func runRedis(ctx context.Context, token *model.ConnectToken, dial dialFunc, arg
 	if p, ok := token.Platform.GetProtocolSetting("redis"); !ok || !p.GetSetting().AuthUsername || token.Account.IsNull() {
 		username = ""
 	}
-	db, _ := strconv.Atoi(token.Asset.SpecInfo.DBName)
+	dbName := token.Asset.SpecInfo.DBName
+	if database != "" {
+		dbName = database
+	}
+	db, _ := strconv.Atoi(dbName)
 	opts := &redis.Options{
 		Addr:     net.JoinHostPort(token.Asset.Address, strconv.Itoa(port)),
 		Username: username, Password: token.Account.Secret, DB: db,

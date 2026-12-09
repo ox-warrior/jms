@@ -28,3 +28,24 @@ func TestReadOnlyStatement(t *testing.T) {
 		}
 	}
 }
+
+// A bad database name must be refused before jmsd mints a ticket or builds a
+// DSN, and Redis requires a non-negative DB index.
+func TestPrepareQueryDatabaseValidation(t *testing.T) {
+	for _, tc := range []struct {
+		protocol, query, db string
+		ok                  bool
+	}{
+		{"postgresql", "select 1", "app_prod", true},
+		{"mysql", "select 1", "app-db_01", true},
+		{"redis", "PING", "3", true},
+		{"postgresql", "select 1", "db?sslmode=disable", false},
+		{"postgresql", "select 1", "../other", false},
+		{"redis", "PING", "notanumber", false},
+		{"redis", "PING", "-1", false},
+	} {
+		if _, err := prepareQuery(tc.protocol, tc.query, tc.db); (err == nil) != tc.ok {
+			t.Errorf("prepareQuery(%q, %q, db=%q) = %v, want ok=%v", tc.protocol, tc.query, tc.db, err, tc.ok)
+		}
+	}
+}

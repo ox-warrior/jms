@@ -101,6 +101,9 @@ type rootFlags struct {
 	// name-bearing command; rejected on its own so a typo'd or forgotten "-c"
 	// does not silently connect as the wrong default account.
 	account string
+	// database overrides the target database name (or Redis DB index) for
+	// "-c \"rds|redis name\" -- query".
+	database string
 	// remoteCommand is everything after "--", run on the asset instead of
 	// opening a shell. Not a flag: filled from the positional arguments.
 	remoteCommand string
@@ -329,7 +332,7 @@ func newRootCommand() *cobra.Command {
 				}
 				return runHeadless(cmd.Context(), headlessTarget{
 					Kind: target.Kind, Name: target.Name, Account: flags.account,
-					Command: flags.remoteCommand, Timeout: flags.commandTimeout,
+					Database: flags.database, Command: flags.remoteCommand, Timeout: flags.commandTimeout,
 				}, headlessDeps{
 					Endpoints: endpoints, JmsdAddr: jmsdAddr,
 					Identity: flags.identity, OnBehalfOf: flags.onBehalfOf, K9sPath: strings.TrimSpace(flags.k9sPath),
@@ -380,6 +383,8 @@ func newRootCommand() *cobra.Command {
 		"serve a SOCKS5 proxy on 127.0.0.1:PORT, tunnelled through jmsd (needs tunnel.enabled on jmsd)")
 	cmd.PersistentFlags().StringVar(&flags.account, "account", "",
 		"account username to connect as with -c \"type name\" (default: the asset's first permitted account)")
+	cmd.PersistentFlags().StringVar(&flags.database, "database", "",
+		"database name (or Redis DB index) for -c \"rds|redis name\" -- query; overrides the asset's default")
 
 	cmd.PersistentFlags().DurationVar(&flags.commandTimeout, "timeout", 60*time.Second,
 		"with -c \"type name\" -- command: give up after this long (0 = never); output is also capped at 1MiB")

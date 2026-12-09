@@ -181,6 +181,7 @@ jms login                  # 现在就登录一次 Google
 -c "<类型> [名字|IP]"     快捷进入 / 直接连接
 -- <命令>                 配合 -c，在资产上执行命令或查询
 --account <用户名>        配合 -c 指定账号
+--database <库名|库号>    配合 -c "rds|redis ..." -- <查询> 覆盖默认数据库（PG/MySQL/Mongo 库名或 Redis DB 编号）
 --timeout 60s             远程执行的超时，0 不限
 -w <端口>                 起 SOCKS5 隧道
 -i, --identity <私钥>     用登记在 service_keys 里的钥匙（给程序用）

@@ -66,8 +66,9 @@ type auditEvent struct {
 	Command string `json:"command,omitempty"`
 
 	// query
-	SQL  string `json:"sql,omitempty"`
-	Rows *int64 `json:"rows,omitempty"` // pointer: zero rows is an answer, absent is not
+	Database string `json:"database,omitempty"`
+	SQL      string `json:"sql,omitempty"`
+	Rows     *int64 `json:"rows,omitempty"` // pointer: zero rows is an answer, absent is not
 
 	// signin
 	Email       string `json:"email,omitempty"`
@@ -94,7 +95,7 @@ var (
 		"@timestamp": map[string]any{"type": "date"},
 		"action":     kw, "status": kw, "user": kw, "on_behalf_of": kw, "remote": kw, "ms": long,
 		"reason": map[string]any{"type": "text"},
-		"host":   kw, "asset": kw, "asset_name": kw, "account": kw, "protocol": kw, "ticket": kw, "gateway": kw,
+		"host":   kw, "asset": kw, "asset_name": kw, "account": kw, "protocol": kw, "database": kw, "ticket": kw, "gateway": kw,
 		"sql": textKeyword, "command": textKeyword,
 		"rows": long, "email": kw, "fingerprint": kw,
 		"requested": kw, "target": kw, "bytes_up": long, "bytes_down": long, "streams": long,
