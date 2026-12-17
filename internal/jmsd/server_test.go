@@ -280,6 +280,10 @@ func TestServiceKeyActsAsPerson(t *testing.T) {
 		return user, w.Code
 	}
 
+	srv.cfg.Google.HostedDomains = []string{"example.com", "new.example"}
+	if u, _ := call("alice@new.example", "192.0.2.1:5000"); u == nil || u.ID != "u2" || u.OnBehalfOf != "alice@new.example" {
+		t.Fatalf("renamed caller: got %+v, want original user ID and signed email", u)
+	}
 	u, _ := call("alice@example.com", "10.1.2.3:5000")
 	if u == nil || u.ID != "u2" || u.Username != "alice" || !u.Service || u.OnBehalfOf != "alice@example.com" {
 		t.Fatalf("acting for alice: got %+v, want alice's own record marked as via a service key", u)

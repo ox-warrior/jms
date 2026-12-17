@@ -12,10 +12,13 @@ mfa_interval_days: 10
 # mfa_interval_days 天后过期再登录。绑定存在 redis（没配就在内存，重启后大家要重新登录）。
 # 用户在 JumpServer 里被禁用，30 秒内他的钥匙就失效。
 # client_id 是 GCP 里「桌面应用」类型的 OAuth 客户端，必须和编进 jms 的是同一个（Makefile 的 JMS_GOOGLE_CLIENT_ID）。
-# 只认 hosted_domain 这个 Workspace 的账号。jmsd 要能访问 https://www.googleapis.com 拉 Google 的公钥。
+# jmsd 要能访问 https://www.googleapis.com 拉 Google 的公钥。
 google:
   client_id: "xxxx.apps.googleusercontent.com"
-  hosted_domain: "example.com"
+  # Google 登录和代查共用此列表。仅在各域同名前缀属于同一人时添加域名。
+  hosted_domains:
+    - "example.com"
+    # - "new.example"
 
 # 可选。给机器用的钥匙（比如 sre-triage 线上环境里的 AI），那边开不了浏览器。
 # 每条是一把公钥（.pub 文件的那一行）和它代表的 JumpServer 用户名，永久有效；

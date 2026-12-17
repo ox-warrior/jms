@@ -156,15 +156,35 @@ func TestUserDirectoryDoesNotServeStaleAfterFailedRefresh(t *testing.T) {
 	}
 }
 
+func TestWorkspaceRename(t *testing.T) {
+	cfg := GoogleConfig{HostedDomains: []string{"example.com", "first.example", "new.example"}}
+	renamed := userRecord{ID: "u3", Email: "alice@new.example"}
+	for _, row := range []userRecord{alice, renamed} {
+		d, _ := newTestDirectory(&countingLoader{rows: []userRecord{row}}, userListTTL)
+		for _, email := range []string{alice.Email, "ALICE@new.example", "alice@first.example"} {
+			if u, err := d.ByEmail(email, cfg); err != nil || u.ID != row.ID {
+				t.Fatalf("lookup %s with %s stored: %v, %v", email, row.Email, u, err)
+			}
+		}
+		if _, err := d.ByEmail("alice@other.example", cfg); err == nil {
+			t.Fatal("matched outside the configured domains")
+		}
+	}
+	d, _ := newTestDirectory(&countingLoader{rows: []userRecord{alice, renamed}}, userListTTL)
+	if _, err := d.ByEmail(alice.Email, cfg); err == nil {
+		t.Fatal("two active users matched the same identity")
+	}
+}
+
 // Two users with one email: a Google sign-in for it must be refused, not
 // resolved to whichever sorts first.
 func TestUserDirectoryRefusesSharedEmail(t *testing.T) {
 	eve := userRecord{ID: "u3", Username: "eve", Email: "ALICE@example.com"}
 	d, _ := newTestDirectory(&countingLoader{rows: []userRecord{alice, bob, eve}}, userListTTL)
-	if _, err := d.ByEmail("alice@example.com"); err == nil {
+	if _, err := d.ByEmail("alice@example.com", GoogleConfig{}); err == nil {
 		t.Fatal("ByEmail() resolved an email two users share")
 	}
-	if u, err := d.ByEmail("BOB@example.com"); err != nil || u.ID != "u2" {
+	if u, err := d.ByEmail("BOB@example.com", GoogleConfig{}); err != nil || u.ID != "u2" {
 		t.Fatalf("ByEmail(bob) = %v, %v; want u2 (case-insensitive)", u, err)
 	}
 }

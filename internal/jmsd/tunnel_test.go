@@ -50,7 +50,7 @@ func TestLoadConfigTunnel(t *testing.T) {
 access_key_id: "id"
 access_key_secret: "secret"
 core_db_dsn: "postgres://u:p@h:5432/db?sslmode=disable"
-google: {client_id: "c", hosted_domain: "example.com"}
+google: {client_id: "c", hosted_domains: ["example.com"]}
 ` + tunnel
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
 			t.Fatalf("write config: %v", err)

@@ -61,8 +61,17 @@ func (d *userDirectory) ByUsername(username string) (*userRecord, error) {
 // ByEmail returns the one active user with this email. Two users sharing an
 // email is refused rather than resolved: picking one would sign the caller in
 // as whichever happened to sort first.
-func (d *userDirectory) ByEmail(email string) (*userRecord, error) {
-	return d.find(func(u userRecord) bool { return strings.EqualFold(u.Email, email) }, "email "+email)
+func (d *userDirectory) ByEmail(email string, cfg GoogleConfig) (*userRecord, error) {
+	local, domain, _ := strings.Cut(email, "@")
+	matchAliases := local != "" && cfg.acceptsDomain(domain)
+	// One scan so that an exact match cannot hide a second active user.
+	return d.find(func(u userRecord) bool {
+		if !matchAliases {
+			return strings.EqualFold(u.Email, email)
+		}
+		name, other, _ := strings.Cut(u.Email, "@")
+		return strings.EqualFold(name, local) && cfg.acceptsDomain(other)
+	}, "email "+email)
 }
 
 func (d *userDirectory) find(match func(userRecord) bool, what string) (*userRecord, error) {

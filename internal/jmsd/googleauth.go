@@ -37,11 +37,10 @@ const googleKeysMaxAge = time.Hour
 const googleKeysMinRefetch = time.Minute
 
 type googleVerifier struct {
-	clientID     string
-	hostedDomain string
-	certsURL     string
-	client       *http.Client
-	now          func() time.Time
+	cfg      GoogleConfig
+	certsURL string
+	client   *http.Client
+	now      func() time.Time
 
 	mu      sync.Mutex
 	keys    map[string]*rsa.PublicKey
@@ -52,11 +51,10 @@ type googleVerifier struct {
 
 func newGoogleVerifier(cfg GoogleConfig) *googleVerifier {
 	return &googleVerifier{
-		clientID:     cfg.ClientID,
-		hostedDomain: cfg.HostedDomain,
-		certsURL:     googleCertsURL,
-		client:       &http.Client{Timeout: 10 * time.Second},
-		now:          time.Now,
+		cfg:      cfg,
+		certsURL: googleCertsURL,
+		client:   &http.Client{Timeout: 10 * time.Second},
+		now:      time.Now,
 	}
 }
 
@@ -116,7 +114,7 @@ func (v *googleVerifier) verify(raw, nonce string) (string, error) {
 	switch {
 	case c.Issuer != "https://accounts.google.com" && c.Issuer != "accounts.google.com":
 		return "", fmt.Errorf("id_token issuer %q is not Google", c.Issuer)
-	case c.Audience != v.clientID:
+	case c.Audience != v.cfg.ClientID:
 		return "", errors.New("id_token was issued to a different OAuth client")
 	case v.now().Unix() >= c.Expiry:
 		return "", errors.New("id_token has expired")
@@ -127,8 +125,8 @@ func (v *googleVerifier) verify(raw, nonce string) (string, error) {
 	// hd, not the email suffix: hd is set only for Workspace-managed
 	// accounts, while a personal Google account can be registered under any
 	// address, a company one included.
-	case !strings.EqualFold(c.HostedDomain, v.hostedDomain):
-		return "", fmt.Errorf("%s is not a %s account", c.Email, v.hostedDomain)
+	case !v.cfg.acceptsDomain(c.HostedDomain):
+		return "", fmt.Errorf("%s is not an allowed Workspace account", c.Email)
 	}
 	return c.Email, nil
 }

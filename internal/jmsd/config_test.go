@@ -3,6 +3,7 @@ package jmsd
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -10,7 +11,7 @@ const minimalConfig = `core_host: "https://jumpserver.example.com"
 access_key_id: "ak"
 access_key_secret: "sk"
 core_db_dsn: "postgres://user:pass@host:5432/jumpserver?sslmode=disable"
-google: {client_id: "c", hosted_domain: "example.com"}
+google: {client_id: "c", hosted_domains: ["example.com"]}
 `
 
 func writeConfig(t *testing.T, body string) string {
@@ -20,6 +21,21 @@ func writeConfig(t *testing.T, body string) string {
 		t.Fatal(err)
 	}
 	return path
+}
+
+func TestWorkspaceDomains(t *testing.T) {
+	const single = `["example.com"]`
+	body := strings.Replace(minimalConfig, single, `["example.com", " new.example "]`, 1)
+	cfg, err := LoadConfig(writeConfig(t, body))
+	if err != nil || !cfg.Google.acceptsDomain("NEW.example") {
+		t.Fatalf("second domain missing or invalid config: %v", err)
+	}
+	for _, invalid := range []string{`hosted_domains: []`, `hosted_domains: [" "]`, `hosted_domain: "example.com"`} {
+		body := strings.Replace(minimalConfig, "hosted_domains: "+single, invalid, 1)
+		if _, err := LoadConfig(writeConfig(t, body)); err == nil {
+			t.Fatalf("accepted %s", invalid)
+		}
+	}
 }
 
 // Absent, config-jmsd.yaml's k8s section must not turn into a required
