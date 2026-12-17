@@ -3,6 +3,7 @@ package jmsd
 import (
 	"fmt"
 	"os"
+	"strings"
 
 	"golang.org/x/crypto/ssh"
 	"gopkg.in/yaml.v3"
@@ -114,9 +115,17 @@ type ServiceKey struct {
 // client are refused.
 type GoogleConfig struct {
 	ClientID string `yaml:"client_id"`
-	// HostedDomain is the Workspace domain an account must belong to, e.g.
-	// "example.com".
-	HostedDomain string `yaml:"hosted_domain"`
+	// Only list domains where a given local part always belongs to the same person.
+	HostedDomains []string `yaml:"hosted_domains"`
+}
+
+func (g GoogleConfig) acceptsDomain(domain string) bool {
+	for _, allowed := range g.HostedDomains {
+		if domain != "" && strings.EqualFold(domain, allowed) {
+			return true
+		}
+	}
+	return false
 }
 
 type K8sProxyConfig struct {
@@ -229,10 +238,14 @@ func LoadConfig(path string) (Config, error) {
 	if cfg.MFAIntervalDays == 0 {
 		cfg.MFAIntervalDays = DefaultMFAIntervalDays
 	}
-	// Required rather than defaulted: without it, any Google account at all
-	// -- a personal one included -- would pass, as long as its email matched.
-	if cfg.Google.HostedDomain == "" {
-		return cfg, fmt.Errorf("%s: google.hosted_domain is required", path)
+	if len(cfg.Google.HostedDomains) == 0 {
+		return cfg, fmt.Errorf("%s: google.hosted_domains must list at least one Workspace domain", path)
+	}
+	for i, domain := range cfg.Google.HostedDomains {
+		cfg.Google.HostedDomains[i] = strings.TrimSpace(domain)
+		if cfg.Google.HostedDomains[i] == "" {
+			return cfg, fmt.Errorf("%s: empty domain in google.hosted_domains", path)
+		}
 	}
 	for _, k := range cfg.ServiceKeys {
 		if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(k.PublicKey)); err != nil {

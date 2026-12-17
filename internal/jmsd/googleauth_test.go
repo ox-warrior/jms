@@ -16,7 +16,7 @@ import (
 
 // Each case is one way a token that should not clear MFA could get through:
 // minted for another app, a personal account, a token from another request,
-// an old one. Only the first case may pass.
+// an old one. All configured Workspace domains are valid.
 func TestGoogleVerifier(t *testing.T) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
@@ -32,7 +32,7 @@ func TestGoogleVerifier(t *testing.T) {
 	defer jwks.Close()
 
 	now := time.Unix(1_800_000_000, 0)
-	v := newGoogleVerifier(GoogleConfig{ClientID: "jms-client", HostedDomain: "example.com"})
+	v := newGoogleVerifier(GoogleConfig{ClientID: "jms-client", HostedDomains: []string{"example.com", "first.example", "new.example"}})
 	v.certsURL, v.now = jwks.URL, func() time.Time { return now }
 
 	sign := func(claims map[string]any) string {
@@ -62,6 +62,10 @@ func TestGoogleVerifier(t *testing.T) {
 	}{
 		{name: "valid", mutate: func(map[string]any) {}, ok: true},
 		{name: "issued to another client", mutate: func(c map[string]any) { c["aud"] = "someone-else" }},
+		{name: "renamed", mutate: func(c map[string]any) {
+			c["email"], c["hd"] = "alice@new.example", "new.example"
+		}, ok: true},
+		{name: "other workspace", mutate: func(c map[string]any) { c["hd"] = "other.example" }},
 		{name: "personal account", mutate: func(c map[string]any) { delete(c, "hd") }},
 		{name: "another request's token", mutate: func(c map[string]any) { c["nonce"] = "n2" }},
 		{name: "expired", mutate: func(c map[string]any) { c["exp"] = now.Unix() - 1 }},
@@ -72,7 +76,7 @@ func TestGoogleVerifier(t *testing.T) {
 			claims := valid()
 			tc.mutate(claims)
 			email, err := v.verify(sign(claims), "n1")
-			if tc.ok && (err != nil || email != "alice@example.com") {
+			if tc.ok && (err != nil || email != claims["email"]) {
 				t.Fatalf("got %q, %v; want alice's email", email, err)
 			}
 			if !tc.ok && err == nil {

@@ -194,7 +194,7 @@ func New(cfg Config) (*Server, error) {
 		stateDesc: stateDesc,
 		google:    newGoogleVerifier(cfg.Google),
 	}
-	log.Printf("jmsd: Google sign-in for %s accounts", cfg.Google.HostedDomain)
+	log.Printf("jmsd: Google sign-in for %s", strings.Join(cfg.Google.HostedDomains, ", "))
 	if cfg.AuditES != "" {
 		host, _ := os.Hostname()
 		srv.audit = newAuditShipper(cfg.AuditES, host)
@@ -401,9 +401,9 @@ func (s *Server) authorize(w http.ResponseWriter, r *http.Request, f signedField
 			// everything downstream -- the asset listing, and Core's own
 			// permission check when the ticket is minted -- is that person's.
 			// jmsd checks no permissions itself here: Core does, per ticket.
-			person, err := s.users.ByEmail(f.OnBehalfOf)
+			person, err := s.users.ByEmail(f.OnBehalfOf, s.cfg.Google)
 			if err != nil {
-				fail(w, r, user.Username, http.StatusForbidden, "on_behalf_of "+f.OnBehalfOf+" is not an active JumpServer user")
+				fail(w, r, user.Username, http.StatusForbidden, "on_behalf_of "+f.OnBehalfOf+" must match exactly one active JumpServer user")
 				return nil
 			}
 			acting := *person
@@ -518,7 +518,7 @@ func (s *Server) handleGoogleSignIn(w http.ResponseWriter, r *http.Request) {
 	// garbage request is not worth a document.
 	ev := auditEvent{Action: auditSignin, Status: "ok", Remote: remoteIP(r.RemoteAddr),
 		Email: email, Fingerprint: req.Fingerprint}
-	user, err := s.users.ByEmail(email)
+	user, err := s.users.ByEmail(email, s.cfg.Google)
 	if err != nil {
 		ev.Status, ev.Reason = "denied", err.Error()
 		s.audit.send(ev)
