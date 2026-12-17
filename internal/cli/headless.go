@@ -36,6 +36,8 @@ import (
 type headlessTarget struct {
 	Kind     jmsd.ResourceKind
 	Name     string
+	Scheme   string
+	Port     int
 	Account  string
 	Database string
 	// Command is what followed "--". Non-empty runs it instead of opening a
@@ -155,6 +157,14 @@ func runHeadless(ctx context.Context, target headlessTarget, deps headlessDeps) 
 		}
 		asset, candidates, err = matchAsset(assets, target.Kind, target.Name)
 	}
+	auroraFallback := false
+	if errors.Is(err, ErrAssetNotFound) {
+		if fb, note, aurora, ok := fallbackMatchAsset(ctx, assets, target.Kind, target.Name, runCommand); ok {
+			asset, err, auroraFallback = fb, nil, aurora
+			fmt.Fprintf(os.Stderr, "jms: %s\n", note)
+			jmslog.Printf("-c %s %s: %s", target.Kind, target.Name, note)
+		}
+	}
 	if err != nil {
 		return resolveErr(describeAssetMatchFailure(err, target, candidates, assets))
 	}
@@ -177,10 +187,13 @@ func runHeadless(ctx context.Context, target headlessTarget, deps headlessDeps) 
 	if err != nil {
 		return resolveErr(err)
 	}
+	isQuery := slices.Contains(jmsd.QueryProtocols, protocol.Name)
+	if err := validateHeadlessProtocol(target, asset.Name, protocol, isQuery, auroraFallback); err != nil {
+		return resolveErr(err)
+	}
 	// Checked before the mint, not left to Koko: Koko answers a command on a
 	// non-ssh ticket by printing "not ssh asset connection token" to stdout
 	// and exiting 0, which a caller would take for the command's output.
-	isQuery := slices.Contains(jmsd.QueryProtocols, protocol.Name)
 	if runCommand && protocol.Name != "ssh" && !isQuery {
 		return resolveErr(fmt.Errorf("%s is reached over %s; running a command needs ssh or one of %s",
 			asset.Name, protocol.Name, strings.Join(jmsd.QueryProtocols, ", ")))
@@ -281,6 +294,67 @@ func describeAssetMatchFailure(err error, target headlessTarget, candidates, ass
 		return fmt.Errorf("-c %s %s: %w -- similar (%d): %s", target.Kind, target.Name, err, len(similar), describeSimilar(similar))
 	}
 	return fmt.Errorf("-c %s %s: %w", target.Kind, target.Name, err)
+}
+
+func effectiveProtocolPort(p jmsd.ProtocolOption) int {
+	if p.Port > 0 {
+		return p.Port
+	}
+	switch strings.ToLower(p.Name) {
+	case "mysql", "mariadb":
+		return 3306
+	case "postgresql":
+		return 5432
+	case "redis":
+		return 6379
+	case "mongodb":
+		return 27017
+	case "ssh":
+		return 22
+	default:
+		return 0
+	}
+}
+
+func schemeMatchesProtocol(scheme, protocol string) bool {
+	if scheme == "" {
+		return true
+	}
+	p := strings.ToLower(protocol)
+	switch strings.ToLower(scheme) {
+	case "redis", "rediss":
+		return p == "redis"
+	case "mysql", "mariadb":
+		return p == "mysql" || p == "mariadb"
+	case "postgres", "postgresql":
+		return p == "postgresql"
+	case "mongodb", "mongodb+srv":
+		return p == "mongodb"
+	default:
+		return p == strings.ToLower(scheme)
+	}
+}
+
+func validateHeadlessProtocol(target headlessTarget, assetName string, protocol jmsd.ProtocolOption, isQuery, auroraFallback bool) error {
+	if auroraFallback && !isQuery {
+		return fmt.Errorf("Aurora reader-to-writer fallback only allows read-only database queries (%s), not %s",
+			strings.Join(jmsd.QueryProtocols, ", "), protocol.Name)
+	}
+	if !schemeMatchesProtocol(target.Scheme, protocol.Name) {
+		return fmt.Errorf("asset %s uses protocol %s, incompatible with target URI scheme %s",
+			assetName, protocol.Name, target.Scheme)
+	}
+	if target.Port > 0 {
+		actualPort := effectiveProtocolPort(protocol)
+		if actualPort == 0 {
+			return fmt.Errorf("asset %s does not report a port for %s; cannot verify requested port %d",
+				assetName, protocol.Name, target.Port)
+		}
+		if actualPort != target.Port {
+			return fmt.Errorf("asset %s uses port %d, not requested port %d", assetName, actualPort, target.Port)
+		}
+	}
+	return nil
 }
 
 func describeProtocols(options []jmsd.ProtocolOption) string {
