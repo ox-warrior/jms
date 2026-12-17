@@ -264,10 +264,15 @@ func newRootCommand() *cobra.Command {
 			if len(args) == 0 || cmd.ArgsLenAtDash() == 0 {
 				return nil
 			}
+			for _, a := range args {
+				if hasTargetCredential(a) {
+					return resolveErr(errTargetCred)
+				}
+			}
 			return resolveErr(fmt.Errorf(
-				"unexpected argument %q for %q -- a shortcut has to be one quoted value, as in: "+
+				"unexpected argument for %q -- a shortcut has to be one quoted value, as in: "+
 					"jms -c \"ec2 name\"; a remote command goes after \"--\", as in: jms -c \"ec2 name\" -- uptime",
-				args[0], cmd.CommandPath()))
+				cmd.CommandPath()))
 		},
 		RunE: func(cmd *cobra.Command, args []string) (err error) {
 			// Everything after "--" is the remote command, joined the way ssh
@@ -331,8 +336,8 @@ func newRootCommand() *cobra.Command {
 					return resolveErr(err)
 				}
 				return runHeadless(cmd.Context(), headlessTarget{
-					Kind: target.Kind, Name: target.Name, Account: flags.account,
-					Database: flags.database, Command: flags.remoteCommand, Timeout: flags.commandTimeout,
+					Kind: target.Kind, Name: target.Name, Scheme: target.Scheme, Port: target.Port, Account: flags.account,
+					Database: target.Database, Command: flags.remoteCommand, Timeout: flags.commandTimeout,
 				}, headlessDeps{
 					Endpoints: endpoints, JmsdAddr: jmsdAddr,
 					Identity: flags.identity, OnBehalfOf: flags.onBehalfOf, K9sPath: strings.TrimSpace(flags.k9sPath),

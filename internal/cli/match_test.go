@@ -1,7 +1,9 @@
 package cli
 
 import (
+	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/leiyupeng/jumpserver-cli/internal/jmsd"
@@ -128,5 +130,66 @@ func TestSimilarAssetsOnMiss(t *testing.T) {
 	}
 	if got := similarAssets(assets, jmsd.ResourceEC2, "10.0.0.9"); len(got) != 0 {
 		t.Errorf("similarAssets(ec2, 10.0.0.9) = %v, want none: an IP's first octet is not a name", got)
+	}
+
+	redisAssets := []jmsd.AssetRow{
+		{ID: "r1", Name: "prod-billing-10.210.1.20-redis", Address: "10.210.1.20", Category: "database", Type: "redis"},
+		{ID: "r2", Name: "prod-ad-notice-new-v3-powermo-10.210.1.125-redis", Address: "10.210.1.125", Category: "database", Type: "redis"},
+		{ID: "r3", Name: "prod-ad-other-10.210.1.30-redis", Address: "10.210.1.30", Category: "database", Type: "redis"},
+	}
+	gotRedis := similarAssets(redisAssets, jmsd.ResourceRedis, "prod-ad-notice-new-v3-powermo-master-br002-internal.redis.mobiusfire.com")
+	if len(gotRedis) != 1 || gotRedis[0].ID != "r2" {
+		t.Errorf("similarAssets(redis powermo) = %v, want only r2", gotRedis)
+	}
+	if gotGeneric := similarAssets(redisAssets, jmsd.ResourceRedis, "prod.internal.example.com"); len(gotGeneric) != 0 {
+		t.Errorf("similarAssets(generic first label) = %v, want none", gotGeneric)
+	}
+}
+
+func TestFallbackMatchAssetAuroraAndDNS(t *testing.T) {
+	origLookup := lookupHostIPv4
+	t.Cleanup(func() { lookupHostIPv4 = origLookup })
+	lookupHostIPv4 = func(_ context.Context, host string) ([]string, error) {
+		switch host {
+		case "cache-unique.internal.example.com":
+			return []string{"10.210.1.125"}, nil
+		case "cache-name-trap.internal.example.com":
+			return []string{"10.0.0.8"}, nil
+		case "cache-multi.internal.example.com":
+			return []string{"10.210.1.125", "10.210.1.126"}, nil
+		default:
+			return nil, errors.New("no such host")
+		}
+	}
+
+	assets := []jmsd.AssetRow{
+		{ID: "w1", Name: "podcast-writer", Address: "prod-podcast.cluster-abc.us-east-1.rds.amazonaws.com", Category: "database", Type: "mysql"},
+		{ID: "w-trap", Name: "trap.cluster-xyz.us-east-1.rds.amazonaws.com", Address: "real-other.cluster-xyz.us-east-1.rds.amazonaws.com", Category: "database", Type: "mysql"},
+		{ID: "r1", Name: "powermo-redis", Address: "10.210.1.125", Category: "database", Type: "redis"},
+		{ID: "r-trap", Name: "10.0.0.8", Address: "10.0.0.99", Category: "database", Type: "redis"},
+	}
+
+	// Aurora reader -> writer: only on read-only query mode, Address-only
+	if _, _, _, ok := fallbackMatchAsset(context.Background(), assets, jmsd.ResourceRDS, "prod-podcast.cluster-ro-abc.us-east-1.rds.amazonaws.com", false); ok {
+		t.Fatal("Aurora fallback must not run for interactive connections")
+	}
+	gotW, noteW, isAurora, ok := fallbackMatchAsset(context.Background(), assets, jmsd.ResourceRDS, "prod-podcast.cluster-ro-abc.us-east-1.rds.amazonaws.com", true)
+	if !ok || !isAurora || gotW.ID != "w1" || !strings.Contains(noteW, "writer") {
+		t.Fatalf("Aurora fallback = (%+v, %q, %t, %t), want w1 with writer notice", gotW, noteW, isAurora, ok)
+	}
+	if _, _, _, ok := fallbackMatchAsset(context.Background(), assets, jmsd.ResourceRDS, "trap.cluster-ro-xyz.us-east-1.rds.amazonaws.com", true); ok {
+		t.Fatal("Aurora fallback must match Address only, never Name")
+	}
+
+	// DNS unique IPv4 -> unique same-kind asset by Address only
+	gotR, noteR, isAuroraR, ok := fallbackMatchAsset(context.Background(), assets, jmsd.ResourceRedis, "cache-unique.internal.example.com", true)
+	if !ok || isAuroraR || gotR.ID != "r1" || !strings.Contains(noteR, "10.210.1.125") {
+		t.Fatalf("DNS fallback = (%+v, %q, %t, %t), want r1 with IP notice", gotR, noteR, isAuroraR, ok)
+	}
+	if _, _, _, ok := fallbackMatchAsset(context.Background(), assets, jmsd.ResourceRedis, "cache-name-trap.internal.example.com", true); ok {
+		t.Fatal("DNS fallback must match Address only, never Name")
+	}
+	if _, _, _, ok := fallbackMatchAsset(context.Background(), assets, jmsd.ResourceRedis, "cache-multi.internal.example.com", true); ok {
+		t.Fatal("multi-IP DNS response must not auto-connect")
 	}
 }

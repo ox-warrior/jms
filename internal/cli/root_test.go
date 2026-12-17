@@ -161,3 +161,15 @@ func TestCommandModeExitCodes(t *testing.T) {
 		t.Errorf("remote status 2: got %v, want it passed through", exitErr)
 	}
 }
+
+func TestRootArgsNeverEchoCredentials(t *testing.T) {
+	root := newRootCommand()
+	root.SetArgs([]string{"-c", "redis", "redis://:s3cr3t@10.0.0.1:6379/0"})
+	err := root.Execute()
+	if err == nil {
+		t.Fatal("expected error for unquoted shortcut with credential")
+	}
+	if strings.Contains(err.Error(), "s3cr3t") {
+		t.Fatalf("root Args leaked credential: %v", err)
+	}
+}
