@@ -28,7 +28,7 @@ func TestReadOnlyMongoCommand(t *testing.T) {
 		{`db.events.find({uid: 1})`, false},         // mongosh syntax is not JSON
 		{`{}`, false},
 	} {
-		if _, err := readOnlyMongoCommand(tc.text); (err == nil) != tc.ok {
+		if _, err := parseMongoCommand(tc.text, true); (err == nil) != tc.ok {
 			t.Errorf("%s: err=%v, want ok=%v", tc.text, err, tc.ok)
 		}
 	}
@@ -37,23 +37,55 @@ func TestReadOnlyMongoCommand(t *testing.T) {
 // find and aggregate are capped one past queryMaxRows so a full result is
 // told apart from a truncated one; a smaller limit the caller set stays.
 func TestReadOnlyMongoCommandCapsResults(t *testing.T) {
-	q, _ := readOnlyMongoCommand(`{"find": "e"}`)
+	q, _ := parseMongoCommand(`{"find": "e"}`, true)
 	if n, _ := asInt(lookup(q.cmd, "limit")); n != queryMaxRows+1 {
 		t.Errorf("find without limit: limit=%v", lookup(q.cmd, "limit"))
 	}
-	q, _ = readOnlyMongoCommand(`{"find": "e", "limit": 5}`)
+	q, _ = parseMongoCommand(`{"find": "e", "limit": 5}`, true)
 	if n, _ := asInt(lookup(q.cmd, "limit")); n != 5 {
 		t.Errorf("find limit 5 became %v", lookup(q.cmd, "limit"))
 	}
-	q, _ = readOnlyMongoCommand(`{"aggregate": "e", "pipeline": [], "cursor": {}}`)
+	q, _ = parseMongoCommand(`{"aggregate": "e", "pipeline": [], "cursor": {}}`, true)
 	stages := lookup(q.cmd, "pipeline").(bson.A)
 	if last := stages[len(stages)-1].(bson.D); last[0].Key != "$limit" {
 		t.Errorf("aggregate pipeline not capped: %v", stages)
 	}
-	if q, _ = readOnlyMongoCommand(`{"count": "e", "$db": "logs"}`); q.db != "logs" || lookup(q.cmd, "$db") != nil {
+	if q, _ = parseMongoCommand(`{"count": "e", "$db": "logs"}`, true); q.db != "logs" || lookup(q.cmd, "$db") != nil {
 		t.Errorf("$db not taken out: db=%q cmd=%v", q.db, q.cmd)
 	}
-	if q, _ = readOnlyMongoCommand(`{"explain": {"find": "e"}}`); lookup(lookup(q.cmd, "explain").(bson.D), "limit") != nil {
+	if q, _ = parseMongoCommand(`{"explain": {"find": "e"}}`, true); lookup(lookup(q.cmd, "explain").(bson.D), "limit") != nil {
 		t.Errorf("explain unexpectedly capped inner find: %v", q.cmd)
+	}
+}
+
+func TestParseMongoCommandPersonalAllowsWrites(t *testing.T) {
+	q, err := parseMongoCommand(`{"delete": "events", "deletes": [{"q": {"uid": 1}, "limit": 1}], "$db": "app"}`, false)
+	if err != nil || q.db != "app" || q.cmd[0].Key != "delete" {
+		t.Fatalf("delete command: q=%+v err=%v", q, err)
+	}
+	// Plain read aggregate keeps $limit and batchSize so firstBatch is not
+	// stopped at MongoDB's default 101 documents.
+	q, err = parseMongoCommand(`{"aggregate": "events", "pipeline": [{"$match": {"uid": 1}}], "cursor": {}}`, false)
+	if err != nil {
+		t.Fatalf("read aggregate refused: %v", err)
+	}
+	stages := lookup(q.cmd, "pipeline").(bson.A)
+	if last := stages[len(stages)-1].(bson.D); last[0].Key != "$limit" {
+		t.Fatalf("personal read aggregate lost $limit: %v", stages)
+	}
+	// $out must remain the final pipeline stage (never append a $limit after it).
+	q, err = parseMongoCommand(`{"aggregate": "events", "pipeline": [{"$out": "copy"}], "cursor": {}}`, false)
+	if err != nil {
+		t.Fatalf("aggregate with $out refused: %v", err)
+	}
+	stages = lookup(q.cmd, "pipeline").(bson.A)
+	if len(stages) != 1 || stages[0].(bson.D)[0].Key != "$out" {
+		t.Fatalf("aggregate pipeline modified: %v", stages)
+	}
+	if _, err := parseMongoCommand(`{}`, false); err == nil {
+		t.Error("empty document allowed")
+	}
+	if _, err := parseMongoCommand(`db.events.deleteOne({})`, false); err == nil {
+		t.Error("non-JSON command allowed")
 	}
 }

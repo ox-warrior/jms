@@ -222,13 +222,16 @@ func (c *Client) Connect(ctx context.Context, assetID, account, protocol, comman
 	return out, err
 }
 
-// Query runs one read-only SQL statement through jmsd (POST /v1/query). A
-// database-side failure comes back as QueryResult.Error, not as err.
+// Query runs one database statement through jmsd (POST /v1/query). Service
+// keys are always enforced read-only by jmsd; personal keys pass allowWrite
+// when writing is permitted (omitted for Aurora reader-to-writer fallbacks and
+// service keys). A database-side failure comes back as QueryResult.Error, not
+// as err.
 //
 // Its own HTTP timeout: jmsd lets a query run 30s, past the 15s every other
-// call is held to. database is optional ("" uses the asset's default) and is
-// only signed/sent when non-empty, matching Connect's optional command field.
-func (c *Client) Query(ctx context.Context, assetID, account, protocol, sql, database string) (jmsd.QueryResult, error) {
+// call is held to. database and allowWrite are optional and only signed/sent
+// when set, matching Connect's optional command field.
+func (c *Client) Query(ctx context.Context, assetID, account, protocol, sql, database string, allowWrite bool) (jmsd.QueryResult, error) {
 	slow := *c
 	slow.httpClient = &http.Client{Timeout: 45 * time.Second}
 	extra := []string{assetID, account, protocol, sql}
@@ -236,6 +239,10 @@ func (c *Client) Query(ctx context.Context, assetID, account, protocol, sql, dat
 	if database != "" {
 		extra = append(extra, database)
 		fields["database"] = database
+	}
+	if allowWrite {
+		extra = append(extra, jmsd.QueryAllowWriteTag)
+		fields["allow_write"] = true
 	}
 	var out jmsd.QueryResult
 	err := slow.postSigned(ctx, "/v1/query", extra, fields, &out)

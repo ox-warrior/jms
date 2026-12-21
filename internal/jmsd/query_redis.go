@@ -63,10 +63,11 @@ func redisCommandKey(words []string) string {
 	return name
 }
 
-// readOnlyRedisCommand splits a redis-cli style line into arguments, refuses
-// anything not in redisReadCommands, and caps range commands so a single
-// unbounded read cannot exhaust jmsd memory.
-func readOnlyRedisCommand(line string) ([]any, error) {
+// parseRedisCommand splits a redis-cli style line into arguments. When
+// readOnly is true (service keys), anything outside redisReadCommands is
+// refused. Range commands are always clamped so a single unbounded read cannot
+// exhaust jmsd memory before truncation.
+func parseRedisCommand(line string, readOnly bool) ([]any, error) {
 	words, err := splitRedisLine(line)
 	if err != nil {
 		return nil, err
@@ -75,7 +76,7 @@ func readOnlyRedisCommand(line string) ([]any, error) {
 		return nil, errors.New("empty command")
 	}
 	name := redisCommandKey(words)
-	if !redisReadCommands[name] {
+	if readOnly && !redisReadCommands[name] {
 		return nil, fmt.Errorf("redis command %q is not allowed; only reads such as GET, HGETALL, SCAN, TTL, INFO are (KEYS is not: use SCAN)", name)
 	}
 	words = clampRedisArgs(name, words)
@@ -162,16 +163,17 @@ func clampRedisArgs(name string, words []string) []string {
 	return words
 }
 
-// splitRedisLine splits on spaces, honouring '...' and "..." quoting and
+// splitRedisLine splits on ASCII spaces, honouring '...' and "..." quoting and
 // backslash escapes inside double quotes -- enough of redis-cli's syntax for
-// keys with spaces or colons.
+// keys with spaces or colons. Operates on raw bytes so multi-byte UTF-8 values
+// (such as CJK keys/values) are preserved verbatim instead of re-encoded.
 func splitRedisLine(line string) ([]string, error) {
 	var words []string
 	var cur strings.Builder
 	inWord := false
-	var quote rune
+	var quote byte
 	for i := 0; i < len(line); i++ {
-		c := rune(line[i])
+		c := line[i]
 		switch {
 		case quote != 0 && c == quote:
 			quote = 0
@@ -179,7 +181,7 @@ func splitRedisLine(line string) ([]string, error) {
 			i++
 			cur.WriteByte(line[i])
 		case quote != 0:
-			cur.WriteRune(c)
+			cur.WriteByte(c)
 		case c == '"' || c == '\'':
 			quote, inWord = c, true
 		case c == ' ' || c == '\t' || c == '\n':
@@ -188,7 +190,7 @@ func splitRedisLine(line string) ([]string, error) {
 				cur.Reset()
 			}
 		default:
-			cur.WriteRune(c)
+			cur.WriteByte(c)
 			inWord = true
 		}
 	}
@@ -238,16 +240,18 @@ func runRedis(ctx context.Context, token *model.ConnectToken, dial dialFunc, arg
 	}
 
 	reply, err := execRedis(ctx, opts, args)
-	if nextAddr, ok := movedAddr(err); ok {
-		movedOpts := *opts
-		movedOpts.Addr = nextAddr
-		if opts.TLSConfig != nil {
-			host, _, _ := net.SplitHostPort(nextAddr)
-			tlsCfg := opts.TLSConfig.Clone()
-			tlsCfg.ServerName = host
-			movedOpts.TLSConfig = tlsCfg
+	if canFollowMoved(args) {
+		if nextAddr, ok := movedAddr(err); ok {
+			movedOpts := *opts
+			movedOpts.Addr = nextAddr
+			if opts.TLSConfig != nil {
+				host, _, _ := net.SplitHostPort(nextAddr)
+				tlsCfg := opts.TLSConfig.Clone()
+				tlsCfg.ServerName = host
+				movedOpts.TLSConfig = tlsCfg
+			}
+			reply, err = execRedis(ctx, &movedOpts, args)
 		}
-		reply, err = execRedis(ctx, &movedOpts, args)
 	}
 	if errors.Is(err, redis.Nil) {
 		return QueryResult{Rows: [][]*string{{nil}}}, nil
@@ -266,6 +270,21 @@ func execRedis(ctx context.Context, opts *redis.Options, args []any) (any, error
 	client := redis.NewClient(opts)
 	defer client.Close()
 	return client.Do(ctx, args...).Result()
+}
+
+// redisScriptCommands can return caller-crafted error strings (e.g. Lua
+// redis.error_reply("MOVED 0 attacker:6379")), so their errors must never
+// trigger automatic credential-carrying MOVED redirects.
+var redisScriptCommands = map[string]bool{
+	"eval": true, "evalsha": true, "eval_ro": true, "evalsha_ro": true,
+	"fcall": true, "fcall_ro": true,
+}
+
+func canFollowMoved(args []any) bool {
+	if len(args) == 0 {
+		return false
+	}
+	return !redisScriptCommands[strings.ToLower(fmt.Sprint(args[0]))]
 }
 
 func movedAddr(err error) (string, bool) {

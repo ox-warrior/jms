@@ -111,3 +111,8 @@ var QueryProtocols = []string{"mysql", "postgresql", "redis", "mongodb"}
 // endpoint's own trailing fields. Shared because both ends must build the
 // payload byte for byte alike.
 const OnBehalfPrefix = "on_behalf_of="
+
+// QueryAllowWriteTag tags allow_write=true in a POST /v1/query signed payload.
+// Appended only when true so older jms clients (which never send it) keep their
+// exact legacy signature payload and default to read-only on new jmsd.
+const QueryAllowWriteTag = "allow_write=true"
