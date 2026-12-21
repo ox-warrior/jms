@@ -1,13 +1,13 @@
 # jumpserver-cli
 
-JumpServer 的命令行客户端：一个 K9s 风格的终端界面，外加给脚本和 AI 用的非交互模式（远程执行命令、只读查数据库）。已在 JumpServer / Koko `v4.10.16` 上验证。
+JumpServer 的命令行客户端：一个 K9s 风格的终端界面，外加给脚本和 AI 用的非交互模式（远程执行命令、数据库语句执行；服务 key 强制只读）。已在 JumpServer / Koko `v4.10.16` 上验证。
 
 仓库产出两个程序：
 
 | 程序 | 跑在哪 | 做什么 |
 |---|---|---|
-| `jms` | 用户的电脑（macOS / Linux） | 终端界面、`-c` 快捷连接、远程执行、查库、隧道 |
-| `jmsd` | 内网一台机器 | 持有 JumpServer 的高权限凭据，负责认人、查权限、出连接票、执行只读查询、写审计 |
+| `jms` | 用户的电脑（macOS / Linux） | 终端界面、`-c` 快捷连接、远程执行、数据库操作、隧道 |
+| `jmsd` | 内网一台机器 | 持有 JumpServer 的高权限凭据，负责认人、查权限、出连接票、执行数据库语句、写审计 |
 
 ```mermaid
 flowchart LR
@@ -17,7 +17,7 @@ flowchart LR
     jmsd -. "钥匙绑定" .-> redis[("Redis")]
     jms -- "SSH：JMS-票号 / 票值" --> koko["Koko"]
     koko --> target["目标资产"]
-    jmsd -- "只读查询（经网域网关）" --> db[("数据库")]
+    jmsd -- "数据库执行（经网域网关）" --> db[("数据库")]
 ```
 
 - **不输密码**：`jms` 第一次运行时在本机生成一把钥匙，浏览器登录一次 Google，`jmsd` 按邮箱把钥匙绑到同名的 JumpServer 用户，10 天有效。
@@ -109,9 +109,12 @@ jms -c "ec2 web-01" -- 'cat > /tmp/x.conf' < x.conf     # stdin 会转发过去
 
 退出码：远端命令的退出码原样透传；`255` 表示 jms 自己失败（参数错、没登录、名字没匹配、出票或连接失败、超时、输出超限），原因看 stderr。
 
-### 查询数据库（`-c "rds 库名" -- 查询`）
+### 查询 / 执行数据库命令（`-c "rds 库名" -- 语句`）
 
-由 jmsd 执行，**只读**。资产在 JumpServer 网域里时，jmsd 和 Koko 一样经网域网关转发。
+由 jmsd 执行。资产在 JumpServer 网域里时，jmsd 和 Koko 一样经网域网关转发。
+
+- **个人本机 `jms`（Google 登录）**：不额外拦截写命令，能读能写由你在 JumpServer 授权的数据库账号权限决定（返回结果集的语句输出表格，普通写语句返回 `rows_affected`；PostgreSQL 带 `RETURNING` 返回结果行）。
+- **服务 key（`-i`，如 SRE 网关 / Gandalf）**：在 `jmsd` 侧**永久强制只读**，且 `/v1/connections` 仅允许带 `--` 命令的 SSH 票据，禁止打开交互式会话或签发非 SSH 票据。
 
 **MySQL / PostgreSQL**：一条 SQL，输出格式同 `mysql -B`（首行列名、制表符分隔、`NULL` 原样、单元格里的制表符和换行转义成 `\t` `\n`）。
 
@@ -120,8 +123,8 @@ jms -c "rds staging-db" -- 'select id, status from orders.orders where id = 123'
 jms -c "rds staging-db" -- 'show tables from orders'
 ```
 
-- 只允许 `SELECT` `SHOW` `DESCRIBE` `EXPLAIN` `WITH`，在只读事务里执行，结束后回滚。
-- 没有 `use`：MySQL 表名写成 `库.表`；PostgreSQL 连的是资产配置的库（没配是 `postgres`）。psql 的 `\d` 这类命令不支持，请查 `information_schema`。
+- 服务 key（`-i`）只允许 `SELECT` `SHOW` `DESCRIBE` `EXPLAIN` `WITH`，在只读事务里执行，结束后回滚。
+- 没有 `use`：MySQL 表名写成 `库.表`；PostgreSQL 连的是资产配置的库（没配是 `postgres`），或用 `--database` 覆盖。psql 的 `\d` 这类命令不支持，请查 `information_schema`。
 - SQL 报错时 stderr 打印 `ERROR: ...`，退出码 1。
 
 **Redis**：redis-cli 的写法，一行一个值（同 `redis-cli --raw`），嵌套列表（如 `SCAN` 的结果）以 JSON 写在一行。
@@ -131,8 +134,8 @@ jms -c "redis cache-01" -- 'HGETALL user:123'
 jms -c "redis cache-01" -- 'SCAN 0 MATCH user:* COUNT 100'
 ```
 
-- 只允许读命令（`GET` `HGETALL` `LRANGE` `SMEMBERS` `ZRANGE` `SCAN` 系列 `TTL` `TYPE` `INFO` `DBSIZE` `MEMORY USAGE` `SLOWLOG GET` 等）。**不允许 `KEYS`**（会卡住整个实例，用 `SCAN`），不允许 `CONFIG GET`（会返回密码）。
-- 只连单个节点：集群模式下访问其他分片的 key 会返回 `MOVED`。
+- 服务 key（`-i`）只允许读命令（`GET` `HGETALL` `LRANGE` `SMEMBERS` `ZRANGE` `SCAN` 系列 `TTL` `TYPE` `INFO` `DBSIZE` `MEMORY USAGE` `SLOWLOG GET` 等；不允许 `KEYS` 和 `CONFIG GET`）。
+- 只连单个节点，支持跟随集群单跳 `MOVED` 重定向。
 
 **MongoDB**（归在 `rds` 类型下）：写成 MongoDB 的**命令文档（JSON）**，不是 mongosh 的 `db.x.find()`。`"$db"` 指定库，不写用资产配置的库。输出一行一个文档，可以接 `jq`。
 
@@ -142,9 +145,9 @@ jms -c "rds mongo-01" -- '{"find": "events", "filter": {"uid": 123}, "limit": 10
 jms -c "rds mongo-01" -- '{"aggregate": "events", "pipeline": [{"$group": {"_id": "$type", "n": {"$sum": 1}}}], "cursor": {}, "$db": "app"}'
 ```
 
-- 只允许 `find` `aggregate` `count` `distinct` `listCollections` `listIndexes` `listDatabases` `dbStats` `collStats` `serverStatus` `ping` `buildInfo` `hello` `replSetGetStatus`；带 `$out` / `$merge` 的 `aggregate` 拒绝。
+- 服务 key（`-i`）只允许 `find` `aggregate` `count` `distinct` `explain` `listCollections` `listIndexes` `listDatabases` `dbStats` `collStats` `serverStatus` `hostInfo` `ping` `buildInfo` `hello` `replSetGetStatus`；带 `$out` / `$merge` 的 `aggregate` 拒绝。
 
-**所有数据库**：最多 1000 行（文档）、1MiB、30 秒，超了截断并在 stderr 提示；被拒绝或 jms 自己失败时退出码 255；每条查询记进 jmsd 审计（SQL 原文、行数、耗时）。
+**所有数据库**：最多 1000 行（文档）、1MiB、30 秒，超了截断并在 stderr 提示；被拒绝或 jms 自己失败时退出码 255；每条语句记进 jmsd 审计（语句原文、行数/影响行数、耗时）。
 
 ### 隧道（`-w`）
 
@@ -291,7 +294,7 @@ log_level: "info"                        # info | debug
 
 - **`google`**：`client_id` 是 GCP 里「桌面应用」类型的 OAuth 客户端，必须和编进 jms 的是同一个。升级前将原来的 `hosted_domain` 改成 `hosted_domains` 列表，单域也要写成列表。只填写同一 Workspace 中同名前缀属于同一人的域名。Google 登录和代查共用这份列表，邮箱必须匹配唯一启用的 JumpServer 用户。jmsd 要能访问 `https://www.googleapis.com`（拉 Google 的签名公钥）。jmsd 不需要 client secret。
 - **`redis`**：存钥匙绑定和防重放的随机数。**必须 `bind 127.0.0.1`**，不支持密码：能写这个 Redis 的进程可以把任意钥匙绑给任意人。配了但启动时连不上，jmsd 直接启动失败。要踢掉某台电脑，`DEL jmsd:key:<指纹>`。
-- **`service_keys`**：公钥解析失败时 jmsd 启动失败。**不写 `user` 的钥匙自己没有任何权限**，每个请求都必须带 `--on-behalf-of <邮箱>`，jmsd 按这个人的 JumpServer 授权办事（这个人能连什么它就能连什么，Core 里的会话也记在这个人名下），不带就拒绝；这种钥匙能代表任何人，私钥要按这个分量保管。写了 `user` 的钥匙照旧：这把钥匙能连什么，完全由那个 JumpServer 用户的授权决定，建议单独建用户、只授权只读账号，并配上 JumpServer 的命令过滤。
+- **`service_keys`**：公钥解析失败时 jmsd 启动失败。所有服务 key 在 `jmsd` 侧强制只读查库，且 `/v1/connections` 仅允许申请带 `--` 命令的 SSH 票据，拒绝交互式出票和非 SSH 协议（注意 Koko 票据本身不绑定具体命令，因此这是出票阶段的用途约束）。**不写 `user` 的钥匙自己没有任何权限**，每个请求都必须带 `--on-behalf-of <邮箱>`，jmsd 按这个人的 JumpServer 授权办事（这个人能连什么它就能连什么，Core 里的会话也记在这个人名下），不带就拒绝；这种钥匙能代表任何人，私钥要按这个分量保管。写了 `user` 的钥匙照旧：这把钥匙能连什么，完全由那个 JumpServer 用户的授权决定，建议单独建用户、只授权只读账号，并配上 JumpServer 的命令过滤。
 - **`audit_es`**：每个动作写一条文档，每天一个索引 `jmsd-audit-YYYY-MM-DD`（北京时间），保留 30 天；索引模板和 ILM 策略由 jmsd 启动时自动创建。后台每 5 秒批量写一次，ES 故障不影响使用，写失败的事件会打到 jmsd 日志里。
 
   | `action` | 时机 | 主要字段 |
@@ -301,7 +304,7 @@ log_level: "info"                        # info | debug
   | `signin` | Google 登录 | `email` `fingerprint` |
   | `tunnel.open` / `tunnel.close` / `tunnel.stream` | 隧道连接、断开、每条流 | `requested` `target` `bytes_up` `bytes_down` `streams` |
 
-  每条都有 `@timestamp` `action` `status`（`ok` / `denied` / `error`）`user` `remote` `host`，失败时带 `reason`。不记查询结果和密码。
+  每条都有 `@timestamp` `action` `status`（`ok` / `denied` / `error`）`user` `remote` `host`，失败时带 `reason`。不记查询结果和账号凭据；**注意语句原文会原样记录在 `sql` 字段中，勿在 SQL/命令里内嵌明文密码**。
 
 - **`k8s`**：`proxy_url` 是办公网能访问到的 Koko `:5002` 地址。要不要开 `insecure_skip_verify`，先看证书：`echo | openssl s_client -connect <主机>:5002 2>/dev/null | openssl x509 -noout -subject -issuer -ext subjectAltName`。常见情况是用 IP 访问导致证书域名不匹配，把 `proxy_url` 改成证书里的域名即可关掉。
 - **`inventory_db_dsn`**：姊妹项目 cloud-sync 写的 `cloud_instance_info` 表，只需 `SELECT`。**DSN 必须带 `parseTime=true&loc=UTC`**，否则时间会差一个时区。不配则 `d` 键提示未开启；配了但连不上，jmsd 启动失败。
@@ -342,7 +345,6 @@ make release      VERSION=0.4.0   # 同上并上传 CDN（会覆盖线上版本�
 - 不支持 Windows（请用 WSL2）。
 - 不支持「连接时手动输入密码」的账号（`@INPUT`），这类账号不会出现在选项里。
 - 不支持 Chen（Web GUI）类资产。
-- Redis 查询不跟随集群的 `MOVED` 重定向。
 - 隧道只做 TCP，且 Core 里没有记录。
 - 开启 `require_permitted_asset` 后，地址是域名而不是 IP 的资产无法通过隧道访问。
 

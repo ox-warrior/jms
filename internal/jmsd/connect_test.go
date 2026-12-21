@@ -1,9 +1,19 @@
 package jmsd
 
 import (
+	"crypto/ed25519"
+	"crypto/rand"
+	"encoding/base64"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/jumpserver-dev/sdk-go/model"
+	"golang.org/x/crypto/ssh"
 )
 
 func TestBuildTokenRequestUsesVerifiedUserID(t *testing.T) {
@@ -55,6 +65,107 @@ func TestToAccountOptionsExcludesInput(t *testing.T) {
 	for _, a := range out {
 		if a.Alias == inputAccountAlias {
 			t.Fatalf("inputAccountAlias leaked through: %+v", out)
+		}
+	}
+}
+
+func TestServiceConnectPolicy(t *testing.T) {
+	serviceUser := &userRecord{ID: "u1", Username: "alice", Service: true}
+	personUser := &userRecord{ID: "u1", Username: "alice", Service: false}
+
+	for _, tc := range []struct {
+		name     string
+		user     *userRecord
+		protocol string
+		command  string
+		denied   bool
+	}{
+		{"service interactive ssh", serviceUser, "ssh", "", true},
+		{"service whitespace command ssh", serviceUser, "ssh", "   ", true},
+		{"service interactive mysql", serviceUser, "mysql", "", true},
+		{"service mysql with command", serviceUser, "MySQL", "select 1", true},
+		{"service oracle with command", serviceUser, "oracle", "select 1 from dual", true},
+		{"service k8s with command", serviceUser, "k8s", "get pods", true},
+		{"service sftp with command", serviceUser, "sftp", "ls", true},
+		{"service ssh remote command", serviceUser, "ssh", "uptime", false},
+		{"person interactive mysql", personUser, "mysql", "", false},
+		{"person interactive ssh", personUser, "ssh", "", false},
+	} {
+		got := serviceConnectDenyReason(tc.user, tc.protocol, tc.command) != ""
+		if got != tc.denied {
+			t.Errorf("%s: denied=%v, want %v", tc.name, got, tc.denied)
+		}
+	}
+}
+
+// Service keys (sre-triage gateway / Gandalf) must be refused with 403 and a
+// denied audit event before Core is ever asked to mint a ticket.
+func TestHandleConnectionsRefusesServiceInteractiveAndDB(t *testing.T) {
+	_, priv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, err := ssh.NewSignerFromKey(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pub := string(ssh.MarshalAuthorizedKey(signer.PublicKey()))
+	fp := ssh.FingerprintSHA256(signer.PublicKey())
+
+	audit := &auditShipper{q: make(chan auditEvent, 4), host: "test"}
+	srv := &Server{
+		cfg: Config{
+			Google:      GoogleConfig{HostedDomains: []string{"example.com"}},
+			ServiceKeys: []ServiceKey{{PublicKey: pub}},
+		},
+		users: newUserDirectory(func() ([]userRecord, error) {
+			return []userRecord{{ID: "u1", Username: "alice", Email: "alice@example.com"}}, nil
+		}, 0),
+		state: newMemStateStore(),
+		audit: audit,
+	}
+
+	post := func(nonce, protocol, command string) *httptest.ResponseRecorder {
+		ts := strconv.FormatInt(time.Now().Unix(), 10)
+		extra := []string{"asset-1", "root", protocol}
+		if command != "" {
+			extra = append(extra, command)
+		}
+		extra = append(extra, OnBehalfPrefix+"alice@example.com")
+		payload := strings.Join(append([]string{fp, ts, nonce}, extra...), "|")
+		sig, err := signer.Sign(rand.Reader, []byte(payload))
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, _ := json.Marshal(connectionRequest{
+			signedFields: signedFields{
+				Fingerprint: fp, Ts: ts, Nonce: nonce,
+				Sig:        base64.StdEncoding.EncodeToString(ssh.Marshal(sig)),
+				OnBehalfOf: "alice@example.com",
+			},
+			Asset: "asset-1", Account: "root", Protocol: protocol, Command: command,
+		})
+		w := httptest.NewRecorder()
+		srv.handleConnections(w, httptest.NewRequest(http.MethodPost, "/v1/connections", strings.NewReader(string(body))))
+		return w
+	}
+
+	for i, tc := range []struct{ protocol, command string }{
+		{"ssh", ""},
+		{"mysql", ""},
+		{"postgresql", "select 1"},
+	} {
+		w := post("n"+strconv.Itoa(i), tc.protocol, tc.command)
+		if w.Code != http.StatusForbidden {
+			t.Fatalf("%s/%q: status = %d %s, want 403", tc.protocol, tc.command, w.Code, w.Body)
+		}
+		select {
+		case ev := <-audit.q:
+			if ev.Action != auditTicket || ev.Status != "denied" || ev.OnBehalfOf != "alice@example.com" {
+				t.Fatalf("unexpected audit event: %+v", ev)
+			}
+		default:
+			t.Fatalf("%s/%q: expected denied audit event", tc.protocol, tc.command)
 		}
 	}
 }

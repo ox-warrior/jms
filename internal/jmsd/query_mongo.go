@@ -34,9 +34,10 @@ type mongoQuery struct {
 	db  string
 }
 
-// readOnlyMongoCommand parses text and refuses anything that could write.
-// The command name is the document's first key, as MongoDB reads it.
-func readOnlyMongoCommand(text string) (mongoQuery, error) {
+// parseMongoCommand parses text into a command document. When readOnly is true
+// (service keys), anything that could write is refused; personal keys may run
+// any command document permitted by their MongoDB account.
+func parseMongoCommand(text string, readOnly bool) (mongoQuery, error) {
 	var cmd bson.D
 	if err := bson.UnmarshalExtJSON([]byte(text), false, &cmd); err != nil {
 		return mongoQuery{}, fmt.Errorf(`a MongoDB query is a command document in JSON, e.g. {"find": "events", "filter": {"uid": 1}, "limit": 10}: %w`, err)
@@ -50,7 +51,7 @@ func readOnlyMongoCommand(text string) (mongoQuery, error) {
 			break
 		}
 	}
-	checked, db, err := validateMongoCmd(cmd, true)
+	checked, db, err := validateMongoCmd(cmd, readOnly, true)
 	if err != nil {
 		return mongoQuery{}, err
 	}
@@ -61,41 +62,48 @@ func readOnlyMongoCommand(text string) (mongoQuery, error) {
 	return q, nil
 }
 
-func validateMongoCmd(cmd bson.D, capResults bool) (bson.D, string, error) {
+func validateMongoCmd(cmd bson.D, readOnly, capResults bool) (bson.D, string, error) {
 	if len(cmd) == 0 {
 		return nil, "", errors.New("empty command document")
 	}
 	name := cmd[0].Key
-	if !mongoReadCommands[name] {
+	if readOnly && !mongoReadCommands[name] {
 		return nil, "", fmt.Errorf("MongoDB command %q is not allowed; only reads such as find, aggregate, count, distinct, explain, listCollections, dbStats are", name)
 	}
 	var db string
 	switch name {
 	case "explain":
-		if !capResults {
-			return nil, "", errors.New("nested explain is not allowed")
+		if readOnly {
+			if !capResults {
+				return nil, "", errors.New("nested explain is not allowed")
+			}
+			inner, ok := cmd[0].Value.(bson.D)
+			if !ok || len(inner) == 0 {
+				return nil, "", errors.New("explain target must be a command document")
+			}
+			checked, _, err := validateMongoCmd(inner, true, false)
+			if err != nil {
+				return nil, "", fmt.Errorf("explain target: %w", err)
+			}
+			cmd[0].Value = checked
 		}
-		inner, ok := cmd[0].Value.(bson.D)
-		if !ok || len(inner) == 0 {
-			return nil, "", errors.New("explain target must be a command document")
-		}
-		checked, _, err := validateMongoCmd(inner, false)
-		if err != nil {
-			return nil, "", fmt.Errorf("explain target: %w", err)
-		}
-		cmd[0].Value = checked
 	case "aggregate":
 		// The two stages that write: they would turn a read into a
-		// collection replace or a merge.
+		// collection replace or a merge, and must remain the final stage.
 		pipeline, _ := lookup(cmd, "pipeline").(bson.A)
+		hasWriteStage := false
 		for _, stage := range pipeline {
 			if d, ok := stage.(bson.D); ok && len(d) > 0 && (d[0].Key == "$out" || d[0].Key == "$merge") {
-				return nil, "", fmt.Errorf("aggregate stage %s writes and is not allowed", d[0].Key)
+				if readOnly {
+					return nil, "", fmt.Errorf("aggregate stage %s writes and is not allowed", d[0].Key)
+				}
+				hasWriteStage = true
 			}
 		}
-		if capResults {
+		if capResults && !hasWriteStage {
 			// One more than the cap, so a result that reached it is told apart
-			// from one that is exactly that long.
+			// from one that is exactly that long, and firstBatch is not
+			// truncated early at MongoDB's default 101 documents.
 			cmd = set(cmd, "pipeline", append(pipeline, bson.D{{Key: "$limit", Value: queryMaxRows + 1}}))
 			cmd = set(cmd, "cursor", bson.D{{Key: "batchSize", Value: queryMaxRows + 1}})
 		}

@@ -217,7 +217,11 @@ func runHeadless(ctx context.Context, target headlessTarget, deps headlessDeps) 
 	jmslog.Printf("-c %s: using account=%s (alias=%s) protocol=%s", asset.Name, account.Username, account.Alias, protocol.Name)
 
 	if runCommand && isQuery {
-		return runQuery(gate, asset, account, protocol.Name, target.Command, target.Database)
+		// Personal runs allow writes unless we fell back from an unregistered
+		// Aurora reader endpoint to the cluster writer. Service keys (-i) stay
+		// read-only regardless (enforced by jmsd).
+		allowWrite := deps.Identity == "" && !auroraFallback
+		return runQuery(gate, asset, account, protocol.Name, target.Command, target.Database, allowWrite)
 	}
 
 	isK8s := connectflow.IsK8sProtocol(protocol.Name)
@@ -369,9 +373,9 @@ func describeProtocols(options []jmsd.ProtocolOption) string {
 // cannot) and the rows come back as tab-separated text -- `mysql -B` with its
 // header line, or one value per line for Redis -- so they pipe into cut/awk
 // like any other output.
-func runQuery(gate *connectflow.Gate, asset jmsd.AssetRow, account jmsd.AccountOption, protocol, query, database string) error {
+func runQuery(gate *connectflow.Gate, asset jmsd.AssetRow, account jmsd.AccountOption, protocol, query, database string, allowWrite bool) error {
 	res, err := connectflow.WithMFA(gate, func() (jmsd.QueryResult, error) {
-		return gate.JC.Query(gate.Ctx, asset.ID, account.Alias, protocol, query, database)
+		return gate.JC.Query(gate.Ctx, asset.ID, account.Alias, protocol, query, database, allowWrite)
 	})
 	if err != nil {
 		return connectErr(err)

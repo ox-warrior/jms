@@ -68,19 +68,25 @@ func TestQuerySignsDatabaseOnlyWhenSet(t *testing.T) {
 		t.Fatal(err)
 	}
 	var gotDB string
-	var hasDB bool
+	var hasDB, hasAW bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		var body map[string]string
+		var body map[string]any
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		gotDB, hasDB = body["database"]
-		parts := []string{body["fp"], body["ts"], body["nonce"], body["asset"], body["account"], body["protocol"], body["sql"]}
+		str := func(k string) string { s, _ := body[k].(string); return s }
+		gotDB, hasDB = body["database"].(string)
+		aw, _ := body["allow_write"].(bool)
+		_, hasAW = body["allow_write"]
+		parts := []string{str("fp"), str("ts"), str("nonce"), str("asset"), str("account"), str("protocol"), str("sql")}
 		if gotDB != "" {
 			parts = append(parts, gotDB)
 		}
-		raw, _ := base64.StdEncoding.DecodeString(body["sig"])
+		if aw {
+			parts = append(parts, jmsd.QueryAllowWriteTag)
+		}
+		raw, _ := base64.StdEncoding.DecodeString(str("sig"))
 		var sig ssh.Signature
 		if ssh.Unmarshal(raw, &sig) != nil || signer.PublicKey().Verify([]byte(strings.Join(parts, "|")), &sig) != nil {
 			http.Error(w, `{"error":"bad signature"}`, http.StatusUnauthorized)
@@ -91,10 +97,10 @@ func TestQuerySignsDatabaseOnlyWhenSet(t *testing.T) {
 	defer srv.Close()
 
 	c := New(srv.URL, signer)
-	if _, err := c.Query(context.Background(), "a1", "acc", "postgresql", "select 1", ""); err != nil || hasDB {
-		t.Fatalf("without database: err=%v hasDB=%t; want omitted and verified", err, hasDB)
+	if _, err := c.Query(context.Background(), "a1", "acc", "postgresql", "select 1", "", false); err != nil || hasDB || hasAW {
+		t.Fatalf("without optional fields: err=%v hasDB=%t hasAW=%t; want omitted and verified", err, hasDB, hasAW)
 	}
-	if _, err := c.Query(context.Background(), "a1", "acc", "postgresql", "select 1", "app_prod"); err != nil || gotDB != "app_prod" {
-		t.Fatalf("with database: err=%v gotDB=%q; want signed", err, gotDB)
+	if _, err := c.Query(context.Background(), "a1", "acc", "postgresql", "select 1", "app_prod", true); err != nil || gotDB != "app_prod" || !hasAW {
+		t.Fatalf("with database and allowWrite: err=%v gotDB=%q hasAW=%t; want signed", err, gotDB, hasAW)
 	}
 }

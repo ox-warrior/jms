@@ -224,6 +224,15 @@ func (s *Server) handleConnections(w http.ResponseWriter, r *http.Request) {
 	if user == nil {
 		return
 	}
+	if reason := serviceConnectDenyReason(user, req.Protocol, req.Command); reason != "" {
+		s.audit.send(auditEvent{
+			Action: auditTicket, Status: "denied", User: user.Username, OnBehalfOf: user.OnBehalfOf,
+			Remote: remoteIP(r.RemoteAddr), Reason: reason,
+			Asset: req.Asset, Account: req.Account, Protocol: req.Protocol, Command: req.Command,
+		})
+		fail(w, r, user.Username, http.StatusForbidden, reason)
+		return
+	}
 
 	mintDone := timed("core api: CreateSuperConnectToken asset=%s account=%s", req.Asset, req.Account)
 	info, err := s.core.CreateSuperConnectToken(
@@ -252,6 +261,23 @@ func (s *Server) handleConnections(w http.ResponseWriter, r *http.Request) {
 		ID: info.ID, Value: info.Value, ExpireTime: info.ExpireTime,
 		AccountName: info.AccountName, Protocol: info.Protocol,
 	})
+}
+
+// serviceConnectDenyReason restricts service keys (the sre-triage gateway and
+// Gandalf) to non-interactive SSH command tickets only. Koko's connection
+// token does not itself bind the command string, so this gate enforces intent
+// at mint time rather than inside Koko.
+func serviceConnectDenyReason(user *userRecord, protocol, command string) string {
+	if !user.Service {
+		return ""
+	}
+	if !strings.EqualFold(protocol, "ssh") {
+		return fmt.Sprintf("service keys only allow ssh tickets, not %q (use /v1/query for databases)", protocol)
+	}
+	if strings.TrimSpace(command) == "" {
+		return "service keys cannot open interactive sessions; pass a command after --"
+	}
+	return ""
 }
 
 // buildTokenRequest is split out from handleConnections so the exit check --

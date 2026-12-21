@@ -37,7 +37,7 @@ func TestReadOnlyRedisCommand(t *testing.T) {
 		{`get "open`, nil},
 		{``, nil},
 	} {
-		got, err := readOnlyRedisCommand(tc.line)
+		got, err := parseRedisCommand(tc.line, true)
 		if tc.want == nil {
 			if err == nil {
 				t.Errorf("%q: allowed, want refused", tc.line)
@@ -46,6 +46,46 @@ func TestReadOnlyRedisCommand(t *testing.T) {
 		}
 		if err != nil || !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%q = %v, %v; want %v", tc.line, got, err, tc.want)
+		}
+	}
+}
+
+func TestParseRedisCommandPersonalAllowsWrites(t *testing.T) {
+	for _, tc := range []struct {
+		line string
+		want []any
+	}{
+		{`SET k "hello world"`, []any{"SET", "k", "hello world"}},
+		{`SET 用户:1 "你好世界"`, []any{"SET", "用户:1", "你好世界"}},
+		{`DEL k1 k2`, []any{"DEL", "k1", "k2"}},
+		// Range reads stay clamped for personal keys too so jmsd does not OOM before truncating.
+		{`LRANGE list 0 -1`, []any{"LRANGE", "list", "0", "1000"}},
+		{`KEYS user:*`, []any{"KEYS", "user:*"}},
+		{``, nil},
+		{`SET k "unclosed`, nil},
+	} {
+		got, err := parseRedisCommand(tc.line, false)
+		if tc.want == nil {
+			if err == nil {
+				t.Errorf("%q: allowed, want refused", tc.line)
+			}
+			continue
+		}
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%q = %v, %v; want %v", tc.line, got, err, tc.want)
+		}
+	}
+}
+
+func TestCanFollowMovedBlocksScriptCommands(t *testing.T) {
+	for _, cmd := range []string{"EVAL", "evalsha", "EVAL_RO", "FCALL"} {
+		if canFollowMoved([]any{cmd, "return 1", "0"}) {
+			t.Errorf("%s must not follow MOVED redirects", cmd)
+		}
+	}
+	for _, cmd := range []string{"GET", "SET", "DEL"} {
+		if !canFollowMoved([]any{cmd, "k"}) {
+			t.Errorf("%s should allow MOVED redirect", cmd)
 		}
 	}
 }

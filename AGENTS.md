@@ -40,13 +40,7 @@ make release-dry  VERSION=0.2.0   # 同上但只编到 dist/，不碰网络
 
 ## 跑测试用 sub-agent
 
-**不要在主对话里跑 `go test ./...`。** 派一个 sub-agent 去跑，让它只回报失败，通过的包不要逐行贴回来。
-
-```
-Agent(subagent_type: "general-purpose", model: "haiku", prompt:
-  "在 <repo> 跑 `go test ./... -count=1`。只回报：整体通过/失败，以及每个失败的
-   包名、测试名、失败输出。全通过就回一句 PASS，不要贴通过的包列表。")
-```
+**不要在主对话里跑 `go test ./...`。** 派一个轻量 sub-agent 去跑 `go test ./... -count=1`，只回报整体通过/失败，以及每个失败的包名、测试名和失败输出；全通过只回一句 `PASS`，不要逐行贴通过的包列表。
 
 理由是 token，不是速度：一次全量输出会把十几个包的 `ok` 行和 cgo 警告全灌进上下文，而这些信息量是零。`gofmt -l` / `go build` / `go vet` 很安静，可以直接在主对话跑。
 
